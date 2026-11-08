@@ -153,7 +153,7 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   io.tlb.req.bits.checkfullva        := false.B  // TODO: check me!
   io.tlb.req.bits.hyperinst          := false.B  // TODO: Maybe we need hyperinst support here in the future
   io.tlb.req.bits.hlvx               := false.B
-  io.tlb.req.bits.isPrefetch         := false.B
+  io.tlb.req.bits.fromHwPrefetch     := false.B
   io.tlb.req.bits.pmp_addr           := DontCare
   io.tlb.req.bits.size               := LSUOpType.size(s0_uop.fuOpType)
   io.tlb.req.bits.kill               := s0_kill
