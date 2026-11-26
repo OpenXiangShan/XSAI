@@ -2,13 +2,11 @@ package xiangshan.backend.rob
 
 import chisel3._
 import chisel3.util._
-import chisel3.experimental.BundleLiterals._
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import utils.DebugMem
 import xiangshan._
 import xiangshan.backend.BackendParams
-import xiangshan.backend.Bundles.DynInst
 import xiangshan.backend.fu.matrix.Bundles._
 
 class AmuCtrlBufferIO()(implicit val p: Parameters, val params: BackendParams) extends Bundle with HasXSParameter {
@@ -57,7 +55,6 @@ class AmuCtrlEntry(implicit p: Parameters) extends XSBundle {
   val needAMU = Bool()
   val writebacked = Bool()
   val committed = Bool()
-  val amuCtrl = new AmuCtrlIO
   val canDeq = Bool()
 
   def amuReqValid = valid && needAMU && writebacked && committed && !canDeq
@@ -130,6 +127,8 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   }
 
   val amuCtrlEntries = RegInit(VecInit.fill(RobSize)(AmuCtrlEntry.zero))
+  // A slot exposes its payload only after writeback for the current entry.
+  val amuCtrlPayloads = Reg(Vec(RobSize, new AmuCtrlIO))
 
   // Difftest
   val dt_pc = Option.when(env.EnableDifftest && HasMatrixExtension)(DebugMem(RobSize, UInt(VAddrBits.W)))
@@ -153,7 +152,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
 
   // Enqueue (Sync with outer ROB)
   // DynInst does not carry amuCtrl info,
-  // so we only need to mark valid for entries who need amuCtrl.
+  // so allocate the slot and record whether it needs an AMU command.
   for (i <- 0 until RobSize) {
     val indexMatch = io.enq.map(_.allocPtr.value === i.U)
     val enqOH = VecInit(io.enq.zip(indexMatch).map(x => x._1.valid && x._2))
@@ -191,11 +190,12 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     assert(!amu_data.orR || entry.valid, s"AMUCtrl entry $i is invalid but has amu_data")
     when (amu_data.orR) {
       entry.writebacked := true.B
-      entry.amuCtrl := amu_data.asTypeOf(new AmuCtrlIO)
+      val payload = amuCtrlPayloads(i)
+      payload := amu_data.asTypeOf(new AmuCtrlIO)
       // Normalize the PC before forwarding it to the post-arbitration DiffTest probe.
       if (env.EnableDifftest && HasMatrixExtension) {
-        entry.amuCtrl.pc.get := Mux(dt_pcTransType.get(i).shouldBeSext, SignExt(dt_pc.get(i), XLEN), dt_pc.get(i))
-        entry.amuCtrl.coreid.get := io.hartId.get
+        payload.pc.get := Mux(dt_pcTransType.get(i).shouldBeSext, SignExt(dt_pc.get(i), XLEN), dt_pc.get(i))
+        payload.coreid.get := io.hartId.get
       }
     }
   }
@@ -241,7 +241,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   val selectedBank = selectedLane.rotateLeft(headBank)
   val bankPayloads = (0 until CommitWidth).map { bank =>
     val rowSelect = Mux(bank.U < headBank, nextRow, headRow)
-    val payloads = (bank until RobSize by CommitWidth).map(i => amuCtrlEntries(i).amuCtrl)
+    val payloads = (bank until RobSize by CommitWidth).map(i => amuCtrlPayloads(i))
     Mux1H(rowSelect.asBools, payloads)
   }
 
