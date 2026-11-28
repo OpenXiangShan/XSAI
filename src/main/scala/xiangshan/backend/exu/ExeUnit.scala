@@ -393,7 +393,10 @@ class ExeUnitImp(
   io.out.bits.v0Wen.foreach(x => x := Mux1H(fuOutValidOH, fuV0WenVec))
   io.out.bits.vlWen.foreach(x => x := Mux1H(fuOutValidOH, fuVlWenVec))
   io.out.bits.mxWen.foreach(x => x := Mux1H(fuOutValidOH, fuMxWenVec))
-  io.out.bits.amuCtrl.foreach(x => x := Mux1H(fuOutValidOH, fuOutBitsVec.map(_.ctrl.amuCtrl.getOrElse(0.U.asTypeOf(io.out.bits.amuCtrl.get)))))
+  io.out.bits.amuCtrl.foreach { amuCtrl =>
+    amuCtrl.bits := Mux1H((fuOutValidOH zip fuOutBitsVec.map(_.ctrl.amuCtrl)).filter(_._2.isDefined).map(x => (x._1, x._2.get)))
+    amuCtrl.valid := Mux1H(fuOutValidOH, fuCfgs.map(_.needAmuCtrl.B))
+  }
   io.out.bits.redirect.foreach(x => x := Mux1H((fuOutValidOH zip fuRedirectVec).filter(_._2.isDefined).map(x => (x._1, x._2.get))))
   io.out.bits.fflags.foreach(x => x := Mux1H(fuOutValidOH, fuOutresVec.map(_.fflags.getOrElse(0.U.asTypeOf(io.out.bits.fflags.get)))))
   io.out.bits.wflags.foreach(x => x := Mux1H(fuOutValidOH, fuOutBitsVec.map(_.ctrl.fpu.getOrElse(0.U.asTypeOf(new FPUCtrlSignals)).wflags)))
