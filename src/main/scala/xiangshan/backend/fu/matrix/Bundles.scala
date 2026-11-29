@@ -185,13 +185,20 @@ object Bundles {
     def isRelease() : Bool = op === AmuCtrlIO.releaseOp()
     def isArith()   : Bool = op === AmuCtrlIO.arithOp()
     // data: The ctrl signal for op
-    val data = UInt(150.W)
+    val data = UInt(AmuCtrlIO.dataWidth.W)
 
     val pc = Option.when(env.EnableDifftest) (UInt(64.W))
     val coreid = Option.when(env.EnableDifftest) (UInt(hartIdLen.W))
   }
 
   object AmuCtrlIO {
+    def dataWidth(implicit p: Parameters): Int = Seq(
+      (new AmuMmaIO).getWidth,
+      (new AmuLsuIO).getWidth,
+      (new AmuReleaseIO2CUTE).getWidth,
+      (new AmuArithIO).getWidth
+    ).max
+
     def apply()(implicit p: Parameters) : AmuCtrlIO = {
       new AmuCtrlIO()
     }
