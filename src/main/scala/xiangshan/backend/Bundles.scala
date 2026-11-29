@@ -767,7 +767,7 @@ object Bundles {
     val v0Wen        = if (params.needV0Wen)    Some(Bool())                  else None
     val mxWen        = if (params.needMxWen)    Some(Bool())                  else None
     val vlWen        = if (params.needVlWen)    Some(Bool())                  else None
-    val amuCtrl      = if (params.needAmuCtrl)  Some(new AmuCtrlIO)           else None
+    val amuCtrl      = if (params.needAmuCtrl)  Some(Valid(new AmuCtrlIO))    else None
     val redirect     = if (params.hasRedirect)  Some(ValidIO(new Redirect))   else None
     val fflags       = if (params.writeFflags)  Some(UInt(5.W))               else None
     val wflags       = if (params.writeFflags)  Some(Bool())                  else None

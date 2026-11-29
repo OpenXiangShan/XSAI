@@ -181,14 +181,17 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   // Writeback (Sync with outer ROB)
   val amuCtrlWb = io.wb.filter(_.bits.amuCtrl.nonEmpty).toSeq
   for (i <- 0 until RobSize) {
-    val amu_data = amuCtrlWb.map{ wb =>
-      val valid_match = wb.valid && wb.bits.robIdx.value === i.U
-      Mux(valid_match, wb.bits.amuCtrl.get.asUInt, 0.U)
+    val amu_matches = amuCtrlWb.map(wb => wb.valid && wb.bits.robIdx.value === i.U)
+    val amu_data = amuCtrlWb.zip(amu_matches).map { case (wb, amu_match) =>
+      Mux(amu_match, wb.bits.amuCtrl.get.bits.asUInt, 0.U)
     }.reduce(_ | _)
+    val has_amu_writeback = amuCtrlWb.zip(amu_matches).map { case (wb, amu_match) =>
+      amu_match && wb.bits.amuCtrl.get.valid
+    }.reduce(_ || _)
 
     val entry = amuCtrlEntries(i)
-    assert(!amu_data.orR || entry.valid, s"AMUCtrl entry $i is invalid but has amu_data")
-    when (amu_data.orR) {
+    assert(!has_amu_writeback || entry.valid, s"AMUCtrl entry $i is invalid but has amu_data")
+    when (has_amu_writeback) {
       entry.writebacked := true.B
       val payload = amuCtrlPayloads(i)
       payload := amu_data.asTypeOf(new AmuCtrlIO)
