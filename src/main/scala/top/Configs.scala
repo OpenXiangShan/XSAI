@@ -274,7 +274,7 @@ class MinimalMatrixConfig(n: Int) extends Config(
   new MinimalConfig(n).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map { p =>
       p.copy(
-        TLEN = 64 * 64 * 8,
+        TLEN = 128 * 64 * 8,
         TRLEN = 64 * 8,
         MELEN = 32,
         MatrixExtension = MatrixIsaParams(
