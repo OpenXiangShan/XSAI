@@ -163,10 +163,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
   println(s"FPGASoC cores: $NumCores banks: $L3NBanks block size: $L3BlockSize bus size: $L3OuterBusWidth")
 
   val core_with_l2 = tiles.map(coreParams =>
-    LazyModule(new XSTile()(XSCachedParametersOptional(p(CachedParameterKey), p.alter((site, here, up) => {
-      case XSCoreParamsKey => coreParams
-      case PerfCounterOptionsKey => up(PerfCounterOptionsKey).copy(perfDBHartID = coreParams.HartId)
-    }))))
+    LazyModule(new XSTile()(MatrixCuteConfig.tileParameters(p, coreParams)))
   )
 
   val chi_llcBridge_opt = Option.when(isOpenLLC)(
@@ -338,7 +335,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     val io = IO(new Bundle {
       val clock = Input(Clock())
       val acceleratorClock = Option.when(
-        p(ExternalAcceleratorCDCKey).enable && p(MatAccKey) == MatAcc.CUTE
+        p(MatAccKey) == MatAcc.CUTE && p(cute.CuteProfileKey).cdc.enable
       )(Input(Clock()))
       val reset = Input(AsyncReset())
       val noc_clock = Option.when(EnableZhuJiangAsyncBridge)(Input(Clock()))

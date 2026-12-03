@@ -28,13 +28,13 @@ import freechips.rocketchip.amba.axi4.AXI4Bundle
 import freechips.rocketchip.diplomacy.{DisableMonitors, LazyModule}
 import freechips.rocketchip.util.HeterogeneousBag
 import utility.{ChiselDB, Constantin, FileRegisters, GTimer, XSLog}
-import xiangshan.{DebugOptionsKey, ExternalAcceleratorCDCKey, MatAcc, MatAccKey}
+import xiangshan.{DebugOptionsKey, MatAcc, MatAccKey}
 import system.SoCParamsKey
 
 class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterfaces {
   val debugOpts = p(DebugOptionsKey)
   private val hasAcceleratorClock =
-    p(ExternalAcceleratorCDCKey).enable && p(MatAccKey) == MatAcc.CUTE
+    p(MatAccKey) == MatAcc.CUTE && p(cute.CuteProfileKey).cdc.enable
   val acceleratorClock = Option.when(hasAcceleratorClock)(IO(Input(Clock())))
   acceleratorClock.foreach(dontTouch(_))
   if (hasAcceleratorClock) {

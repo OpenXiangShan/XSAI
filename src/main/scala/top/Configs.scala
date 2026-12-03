@@ -36,7 +36,7 @@ import device.EnableJtag
 import xscache.coupledL2._
 import xscache.coupledL2.prefetch._
 import xscache.common.DirtyField
-import cute.{CuteParamsKey, CuteParams, CuteDebugParams, Cutev3extParams, MatrixIsaParams}
+import cute.{CuteParams, CuteParamsKey, CuteProfile, CuteProfileKey}
 import zhujiang.ZJParameters
 
 object LLCType extends Enumeration {
@@ -62,7 +62,7 @@ class BaseConfig(n: Int) extends Config((site, here, up) => {
   case SoCParamsKey => SoCParameters()
   case CVMParamsKey => CVMParameters()
   case PMParameKey => PMParameters()
-  case XSTileKey => Seq.tabulate(n){ i => XSCoreParameters(HartId = i) }
+  case XSTileKey => Seq.tabulate(n){ i => XSCoreParameters(HartId = i, systemConfig = site) }
   case ExportDebug => DebugAttachParams(protocols = Set(JTAG))
   case DebugModuleKey => Some(DebugModuleParams(
     nAbstractDataWords = (if (site(XLen) == 32) 1 else if (site(XLen) == 64) 2 else 4),
@@ -249,24 +249,45 @@ class MinimalConfig(n: Int = 1) extends Config(
   })
 )
 
-/** Derive CUTE `Tensor_MN` / `Tensor_K` from XiangShan `XSCoreParameters` matrix geometry (`TLEN`, `TRLEN`, `MELEN`).
-  *
-  *  - `Tensor_MN = TLEN / TRLEN` (matches core `ROWNUM` and CSR-visible extent along M/N).
-  *  - `Tensor_K = TRLEN / 8` (K in 8-bit elements; `TRLEN` is in bits).
-  *
-  * `MELEN` is part of the same matrix model in `Parameters.scala`; override it via YAML/Config together with
-  * `TLEN`/`TRLEN` so CSR, execution units, and CUTE stay consistent.
-  *
-  * Further validation (power-of-two `Tensor_MN`/`Tensor_K`, `ReduceGroupSize == 2`, `outsideDataWidthByte <= Tensor_K`, …)
-  * is left to `cute.CuteParams` constructor `require`s — not duplicated here.
-  */
-private[top] object MatrixCuteTensorDims {
-  def fromXcore(xp: XSCoreParameters): (Int, Int) = {
-    require(xp.TLEN % xp.TRLEN == 0, s"TLEN must be divisible by TRLEN, got TLEN=${xp.TLEN} TRLEN=${xp.TRLEN}")
-    require(xp.TRLEN % 8 == 0, s"TRLEN (bits) must be divisible by 8, got TRLEN=${xp.TRLEN}")
-    val tensorMn = xp.TLEN / xp.TRLEN
-    val tensorK = xp.TRLEN / 8
-    (tensorMn, tensorK)
+object MatrixCuteConfig {
+  private[top] def withPrefetch(core: XSCoreParameters): XSCoreParameters = core.cuteProfile.prefetch match {
+    case None => core
+    case Some(policy) =>
+      core.copy(
+        prefetcher = if (policy.matrixOnly) None else core.prefetcher,
+        L2CacheParamsOpt = core.L2CacheParamsOpt.map { l2 =>
+          val others = if (policy.matrixOnly) Nil else l2.prefetch.filterNot(_.isInstanceOf[MatrixPrefetchParameters])
+          val sources = others :+ MatrixPrefetchParameters(policy.inflightEntries)
+          l2.copy(prefetch = sources)
+        }
+      )
+  }
+
+  private def bind(p: Parameters, core: XSCoreParameters): CuteParams = {
+    val hasCute = p(MatAccKey) == MatAcc.CUTE
+    if (hasCute) {
+      core.cuteProfile.validateForCore()
+      require(Set(1, 2, 4, 8)(core.L2NBanks), s"CUTE hart ${core.HartId}: unsupported L2NBanks=${core.L2NBanks}")
+    }
+    if (core.enableMatrixPrefetch) {
+      val depth = core.L2CacheParamsOpt.get.prefetch.map(_.inflightEntries).max
+      require(depth > 1 && isPow2(depth),
+        s"CUTE hart ${core.HartId}: L2 prefetch sources need a power-of-two maximum depth > 1, got $depth")
+    }
+    val difftest = p(DebugOptionsKey).EnableDifftest
+    CuteParams(core.cuteProfile, L2NBanks = core.L2NBanks,
+      EnableMatrixPrefetch = core.enableMatrixPrefetch, EnableDifftest = difftest,
+      DifftestAsyncClockName = Option.when(hasCute && difftest && core.cuteProfile.cdc.enable)(s"cute_hart_${core.HartId}"))
+  }
+
+  def tileParameters(p: Parameters, core: XSCoreParameters): Parameters = {
+    val local = p.alter((site, here, up) => {
+      case XSCoreParamsKey => core
+      case PerfCounterOptionsKey => up(PerfCounterOptionsKey).copy(perfDBHartID = core.HartId)
+      // Matrix-enabled AME cores also use the product geometry for their tied-off performance port.
+      case CuteParamsKey if p(MatAccKey) == MatAcc.CUTE || core.HasMatrixExtension => bind(p, core)
+    })
+    XSCachedParametersOptional(p(CachedParameterKey), local)
   }
 }
 
@@ -274,14 +295,6 @@ class MinimalMatrixConfig(n: Int) extends Config(
   new MinimalConfig(n).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map { p =>
       p.copy(
-        TLEN = 64 * 64 * 8,
-        TRLEN = 64 * 8,
-        MELEN = 32,
-        MatrixExtension = MatrixIsaParams(
-          enableInt8Int32 = true,
-          enableFp8Fp32 = true,
-          enableBf16Fp32 = true,
-        ),
         l2tlbParameters = p.l2tlbParameters.copy(
           dfilterSize = 48
         ),
@@ -292,36 +305,16 @@ class MinimalMatrixConfig(n: Int) extends Config(
         )),
         L2NBanks = 2,
       )
-    }
+    }.map(MatrixCuteConfig.withPrefetch)
     case MatAccKey => MatAcc.CUTE
-    case CuteParamsKey =>
-      val xp = site(XSTileKey).head
-      val cuteBase = CuteParams.CUTE_2Tops
-      val (tensorMn, tensorK) = MatrixCuteTensorDims.fromXcore(xp)
-      cuteBase.copy(
-        MsyncRegs = xp.MsyncRegs,
-        Tensor_MN = tensorMn,
-        Tensor_K = tensorK,
-        Debug = CuteDebugParams.NoDebug,
-        EnableDifftest = site(DebugOptionsKey).EnableDifftest,
-        DifftestAsyncClockName = Option.when(
-          site(DebugOptionsKey).EnableDifftest && site(ExternalAcceleratorCDCKey).enable
-        )(s"cute_hart_${xp.HartId}"),
-        v3config = Cutev3extParams(
-          TaskCtrl_AutoClear = true,
-        ),
-        MatrixExtension = xp.MatrixExtension,
-        L2NBanks = xp.L2NBanks,
-      )
+    case CuteProfileKey => CuteProfile.Minimal
   })
 )
 
 class TinyMatrixConfig(n: Int = 1) extends Config(
   LLCConfig("NoLLC")
     ++ new MinimalMatrixConfig(n).alter((site, here, up) => {
-      case XSTileKey => up(XSTileKey).map { p =>
-        p.copy(MatrixExtension = p.MatrixExtension.copy(enableInt8Int32 = false))
-      }
+      case CuteProfileKey => CuteProfile.Tiny
     })
 )
 
@@ -553,14 +546,6 @@ class DefaultMatrixConfig(n: Int = 1) extends Config(
   new DefaultConfig(n).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map { p =>
       p.copy(
-        TLEN = 128 * 64 * 8,
-        TRLEN = 64 * 8,
-        MELEN = 32,
-        MatrixExtension = MatrixIsaParams(
-          enableInt8Int32 = true,
-          enableFp8Fp32 = true,
-          enableBf16Fp32 = true,
-        ),
         l2tlbParameters = p.l2tlbParameters.copy(
           dfilterSize = 48
         ),
@@ -570,73 +555,39 @@ class DefaultMatrixConfig(n: Int = 1) extends Config(
         )),
         L2NBanks = 8
       )
-    }
+    }.map(MatrixCuteConfig.withPrefetch)
     case MatAccKey => MatAcc.CUTE
-    case CuteParamsKey =>
-      val xp = site(XSTileKey).head
-      val cuteBase = CuteParams.CUTE_8Tops_128SCP
-      val (tensorMn, tensorK) = MatrixCuteTensorDims.fromXcore(xp)
-      cuteBase.copy(
-        MsyncRegs = xp.MsyncRegs,
-        Tensor_MN = tensorMn,
-        Tensor_K = tensorK,
-        Debug = CuteDebugParams.NoDebug,
-        EnableDifftest = site(DebugOptionsKey).EnableDifftest,
-        DifftestAsyncClockName = Option.when(
-          site(DebugOptionsKey).EnableDifftest && site(ExternalAcceleratorCDCKey).enable
-        )(s"cute_hart_${xp.HartId}"),
-        v3config = Cutev3extParams(
-          TaskCtrl_AutoClear = true,
-        ),
-        MatrixExtension = xp.MatrixExtension,
-        L2NBanks = xp.L2NBanks,
-      )
+    case CuteProfileKey => CuteProfile.Default
   })
 )
 
 // Leverage full 8-channel config to achieve maximum L2 bandwidth.
 class DefaultMatrixFullBandWidthConfig(n: Int = 1) extends Config(
-  new DefaultMatrixConfig(n).alter((site, here, up) => {
-    case CuteParamsKey => up(CuteParamsKey).copy(LoaderBridgeChannelConfig = "TL08TL18AL08TS08AS08")
+  new DefaultMatrixConfig(n).alter((_, _, _) => {
+    case CuteProfileKey => CuteProfile.DefaultFullBandwidth
   })
 )
 
 // Legacy A/B loaders, two C-load response channels and eight C-store channels.
 class DefaultMatrixMediumBandWidthConfig(n: Int = 1) extends Config(
-  new DefaultMatrixConfig(n).alter((site, here, up) => {
-    case CuteParamsKey => up(CuteParamsKey).copy(LoaderBridgeChannelConfig = "TL0LTL1LAL02TS0LAS08")
+  new DefaultMatrixConfig(n).alter((_, _, _) => {
+    case CuteProfileKey => CuteProfile.DefaultMediumBandwidth
   })
 )
 
 // Keep the prefetch-enabled experiment as a separate static configuration so
 // DefaultMatrixConfig remains the reproducible prefetch-off baseline.
 class DefaultMatrixPrefetchConfig(n: Int = 1) extends Config(
-  new DefaultMatrixConfig(n).alter((site, here, up) => {
-    case CuteParamsKey => up(CuteParamsKey).copy(EnableMatrixPrefetch = true)
-    case XSTileKey => up(XSTileKey).map { core =>
-      core.copy(
-        L2CacheParamsOpt = core.L2CacheParamsOpt.map { l2 =>
-          val withoutMatrix = l2.prefetch.filterNot(_.isInstanceOf[MatrixPrefetchParameters])
-          l2.copy(prefetch = withoutMatrix :+ MatrixPrefetchParameters())
-        }
-      )
-    }
+  new DefaultMatrixConfig(n).alter((_, _, _) => {
+    case CuteProfileKey => CuteProfile.DefaultPrefetch
   })
 )
 
 // Controlled Matrix-prefetch experiment: remove BOP/PBOP, TP, next-line and
 // receiver sources while retaining the Matrix-guided prefetch datapath.
 class DefaultMatrixOnlyPrefetchConfig(n: Int = 1) extends Config(
-  new DefaultMatrixConfig(n).alter((site, here, up) => {
-    case CuteParamsKey => up(CuteParamsKey).copy(EnableMatrixPrefetch = true)
-    case XSTileKey => up(XSTileKey).map { core =>
-      core.copy(
-        prefetcher = None,
-        L2CacheParamsOpt = core.L2CacheParamsOpt.map(
-          _.copy(prefetch = Seq(MatrixPrefetchParameters()))
-        )
-      )
-    }
+  new DefaultMatrixConfig(n).alter((_, _, _) => {
+    case CuteProfileKey => CuteProfile.DefaultOnlyPrefetch
   })
 )
 

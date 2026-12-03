@@ -7,14 +7,13 @@ import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.must.Matchers
 import org.chipsalliance.cde.config._
 import scala.util.Random
-import top.DefaultMatrixConfig
+import top.{DefaultMatrixConfig, MatrixCuteConfig}
 import utility.LogUtilsOptions
 import utility.LogUtilsOptionsKey
 import utility.PerfCounterOptions
 import utility.PerfCounterOptionsKey
 import utility.XSPerfLevel
 import xiangshan.DebugOptionsKey
-import xiangshan.XSCoreParamsKey
 import xiangshan.XSTileKey
 
 /**
@@ -100,7 +99,7 @@ class CUTESmokeTest extends AnyFreeSpec with ChiselScalatestTester with Matchers
   }
 
   // Test configuration parameters
-  implicit val config: Parameters = new DefaultMatrixConfig(1).alter((site, here, up) => {
+  private val system = new DefaultMatrixConfig(1).alter((site, here, up) => {
     case LogUtilsOptionsKey => LogUtilsOptions(
       enableDebug = here(DebugOptionsKey).EnableDebug,
       enablePerf = here(DebugOptionsKey).EnablePerfDebug,
@@ -117,8 +116,8 @@ class CUTESmokeTest extends AnyFreeSpec with ChiselScalatestTester with Matchers
       // Default implementation for testing
     }
     case MonitorsEnabled => false
-    case XSCoreParamsKey => site(XSTileKey).head
   })
+  implicit val config: Parameters = MatrixCuteConfig.tileParameters(system, system(XSTileKey).head)
 
   "TestTopImpl smoke test" - {
 
