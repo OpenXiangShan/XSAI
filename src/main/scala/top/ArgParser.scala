@@ -19,7 +19,7 @@ package top
 
 import org.chipsalliance.cde.config.{Config, Parameters}
 import system.SoCParamsKey
-import xiangshan.{DebugOptionsKey, DFTOptionsKey, ExternalAcceleratorCDCKey, XSTileKey}
+import xiangshan.{DebugOptionsKey, DFTOptionsKey, XSTileKey}
 import freechips.rocketchip.tile.MaxHartIdBits
 import difftest.DifftestModule
 
@@ -165,13 +165,11 @@ object ArgParser {
           nextOption(config.alter((site, here, up) => {
             case XSTileKey => up(XSTileKey).map(_.copy(HasVfexp2 = false))
           }), tail)
-        case "--enable-accelerator-cdc" :: tail =>
-          nextOption(config.alter((site, here, up) => {
-            case ExternalAcceleratorCDCKey => up(ExternalAcceleratorCDCKey).copy(enable = true)
-          }), tail)
-        case "--disable-accelerator-cdc" :: tail =>
-          nextOption(config.alter((site, here, up) => {
-            case ExternalAcceleratorCDCKey => up(ExternalAcceleratorCDCKey).copy(enable = false)
+        case (flag @ ("--enable-accelerator-cdc" | "--disable-accelerator-cdc")) :: tail =>
+          nextOption(config.alter((_, _, up) => {
+            case cute.CuteProfileKey if up.lift(cute.CuteProfileKey).isDefined =>
+              val profile = up(cute.CuteProfileKey)
+              profile.copy(cdc = profile.cdc.copy(enable = flag == "--enable-accelerator-cdc"))
           }), tail)
         case "--xstop-prefix" :: value :: tail =>
           nextOption(config.alter((site, here, up) => {

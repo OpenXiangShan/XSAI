@@ -158,8 +158,6 @@ class XSCuteImp(wrapper: XSCute)(implicit p: Parameters) extends LazyModuleImp(w
   with HasXSParameter 
   with CUTEImplParameters
 {
-    require(MsyncRegs == CuteMsyncRegs, s"core MsyncRegs ($MsyncRegs) must match CUTE MsyncRegs ($CuteMsyncRegs)")
-
     wrapper.node.zipWithIndex.foreach { case (node, i) =>
       (node.in zip node.out).foreach { case ((in, edgeIn), (out, edgeOut)) =>
         out <> in
@@ -248,7 +246,7 @@ class XSCute(implicit p: Parameters) extends LazyModule with XSCuteParameters {
   val node = List.fill(TrMatrixRegNBanks)(TLAdapterNode())
 
   for (i <- 0 until TrMatrixRegNBanks) {
-    node(i) :=* TLWidthWidget(64) := CuteDebugAdapter(s"near_cute_channel$i") := cute_tl.node(i)
+    node(i) :=* TLWidthWidget(CuteProfile.BeatBytes) := CuteDebugAdapter(s"near_cute_channel$i") := cute_tl.node(i)
   }
 
   lazy val module = new XSCuteImp(this)

@@ -23,7 +23,7 @@ import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.interrupts._
 import freechips.rocketchip.tile.{BusErrorUnit, BusErrorUnitParams, BusErrors}
 import freechips.rocketchip.tilelink._
-import freechips.rocketchip.util.{AsyncQueue, AsyncQueueParams}
+import freechips.rocketchip.util.AsyncQueue
 import freechips.rocketchip.amba.axi4._
 import system.HasSoCParameter
 import top.{ArgParser, BusPerfMonitor, Generator}
@@ -42,18 +42,6 @@ object MatAcc extends Enumeration {
 
 case object MatAccKey extends Field[MatAcc.Value](MatAcc.AME)
 
-case class ExternalAcceleratorCDCParams(
-  enable: Boolean = false,
-  command: AsyncQueueParams = AsyncQueueParams(depth = 4, sync = 3, safe = true),
-  completion: AsyncQueueParams = AsyncQueueParams(depth = 4, sync = 3, safe = true),
-  matrixData: AsyncQueueParams = AsyncQueueParams(depth = 2, sync = 3, safe = true),
-  tileLink: AsyncQueueParams = AsyncQueueParams(depth = 8, sync = 3, safe = true),
-  perfSnapshot: AsyncQueueParams = AsyncQueueParams.singleton(sync = 3, safe = true)
-)
-
-case object ExternalAcceleratorCDCKey
-  extends Field[ExternalAcceleratorCDCParams](ExternalAcceleratorCDCParams())
-
 class XSTile()(implicit p: Parameters) extends LazyModule
   with HasXSParameter
   with HasSoCParameter
@@ -66,7 +54,7 @@ class XSTile()(implicit p: Parameters) extends LazyModule
     case MatAcc.AME => None
     case MatAcc.CUTE => Some(LazyModule(new XSCute()))
   }
-  private val acceleratorCDC = p(ExternalAcceleratorCDCKey)
+  private val acceleratorCDC = coreParams.cuteProfile.cdc
   private val useAcceleratorCDC = cuteOpt.nonEmpty && acceleratorCDC.enable
 
   val enableL2 = coreParams.L2CacheParamsOpt.isDefined
