@@ -32,6 +32,10 @@ XSAI extends the XiangShan Kunminghu V2 control core with AME matrix instruction
 
 The [CUTE](https://github.com/OpenXiangShan/CUTE) submodule implements the AI Matrix Unit (AMU). AmuCtrl connects it to the control core through `mload`, `mma`, `mstore`, and `mrelease`.
 
+### External Vector Unit (EVU)
+
+Select `DefaultExternalVectorMatrixConfig` to execute long-vector instructions on the EVU. It has its own vector registers and exchanges tensors with CUTE through shared memory. See the [programming interface and guest tests](software/evu/README.md).
+
 ### High-Bandwidth L2 Cache (HBL2)
 
 The [XSAICache](https://github.com/OpenXiangShan/XSAICache) submodule implements the XSAI cache subsystem. HBL2 is the high-bandwidth L2 architecture used by matrix workloads.

@@ -37,6 +37,7 @@ import xscache.coupledL2._
 import xscache.coupledL2.prefetch._
 import xscache.common.DirtyField
 import cute.{CuteParams, CuteParamsKey, CuteProfile, CuteProfileKey}
+import xiangshan.evu.EvuParams
 import zhujiang.ZJParameters
 
 object LLCType extends Enumeration {
@@ -78,6 +79,13 @@ class BaseConfig(n: Int) extends Config((site, here, up) => {
   case EnableJtag => true.B
   case DFTOptionsKey => DFTOptions()
 })
+
+/** Enable the Saturn-style external vector client without changing the core RVV. */
+case class WithExternalVector(params: EvuParams = EvuParams(enable = true))
+  extends Config((site, here, up) => {
+    case ExternalVectorKey => params.copy(enableDifftest = site(DebugOptionsKey).EnableDifftest)
+    case XSTileKey => up(XSTileKey).map(_.copy(EnableExternalVector = params.enable))
+  })
 
 // Synthesizable minimal XiangShan
 // * It is still an out-of-order, super-scalaer arch
@@ -573,6 +581,20 @@ class DefaultMatrixMediumBandWidthConfig(n: Int = 1) extends Config(
   new DefaultMatrixConfig(n).alter((_, _, _) => {
     case CuteProfileKey => CuteProfile.DefaultMediumBandwidth
   })
+)
+
+class DefaultExternalVectorMatrixConfig(n: Int = 1) extends Config(
+  WithExternalVector() ++ new DefaultMatrixConfig(n)
+)
+
+class MatrixOperandExternalVectorMatrixConfig(n: Int = 1) extends Config(
+  WithExternalVector(EvuParams(enable = true, matrixOperandFormats = true)) ++
+    new DefaultMatrixConfig(n)
+)
+
+class PackedE4M3ExternalVectorMatrixConfig(n: Int = 1) extends Config(
+  WithExternalVector(EvuParams(enable = true, matrixOperandFormats = true, packedE4M3Product = true)) ++
+    new DefaultMatrixConfig(n)
 )
 
 // Keep the prefetch-enabled experiment as a separate static configuration so

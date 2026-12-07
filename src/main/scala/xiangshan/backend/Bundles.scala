@@ -947,6 +947,7 @@ object Bundles {
   class ExceptionInfo(implicit p: Parameters) extends XSBundle {
     val pc = UInt((VAddrData().dataWidth + 1).W)
     val instr = UInt(32.W)
+    val evuIllegalInstr = Bool()
     val commitType = CommitType()
     val exceptionVec = ExceptionVec()
     val isPcBkpt = Bool()

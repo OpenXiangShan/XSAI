@@ -31,6 +31,7 @@ import xiangshan.backend.decode.{DecodeStage, FusionDecoder}
 import xiangshan.backend.dispatch.{CoreDispatchTopDownIO}
 import xiangshan.backend.dispatch.NewDispatch
 import xiangshan.backend.fu.matrix.Bundles.AmuCtrlIO
+import xiangshan.evu.{EvuStatus, EvuCommandOutcome}
 import xiangshan.backend.fu.vector.Bundles.{VType, Vl}
 import xiangshan.backend.fu.wrapper.CSRToDecode
 import xiangshan.backend.rename.{Rename, RenameTableWrapper, SnapshotGenerator}
@@ -70,13 +71,16 @@ class CtrlBlockImp(
   with HasPerfEvents
   with HasCriticalErrors
 {
+  // Keep the PC ports in the same execution-unit order as DataPath's requests.
+  // EVU needs a PC without being a branch or a scalar load unit.
+  private val pcReadExuParams = params.allExuParams.filter(_.needPc)
+  private val targetReadExuParams = params.allRealExuParams.filter(_.needTarget)
   val pcMemRdIndexes = new NamedIndexes(Seq(
     "redirect"  -> 1,
     "memPred"   -> 1,
     "robFlush"  -> 1,
-    "bjuPc"     -> params.BrhCnt,
-    "bjuTarget" -> params.BrhCnt,
-    "load"      -> params.LduCnt,
+    "exuPc"     -> params.numPcMemReadPort,
+    "bjuTarget" -> params.numTargetReadPort,
     "hybrid"    -> params.HyuCnt,
     "store"     -> (if(EnableStorePrefetchSMS) params.StaCnt else 0),
     "trace"     -> TraceGroupNum
@@ -100,6 +104,18 @@ class CtrlBlockImp(
   private def hasRen: Boolean = true
   private val pcMem = Module(new SyncDataModuleTemplate(new FtqPcMemEntry, FtqSize, numPcMemRead, 1, "BackendPC", hasRen = hasRen))
   private val rob = wrapper.rob.module
+  io.evuBusy := rob.io.evuBusy
+  io.evuPreflightBusy := rob.io.evuPreflightBusy
+  io.evuPreflightReasons := rob.io.evuPreflightReasons
+  io.evuRetired := rob.io.evuRetired
+  io.evuMreleaseDrainRequest.foreach { request =>
+    request.valid := rob.io.evuMreleaseDrainRequest.get.valid
+    request.bits := rob.io.evuMreleaseDrainRequest.get.bits
+    rob.io.evuMreleaseDrainRequest.get.ready := request.ready
+    rob.io.evuMreleaseDrainDone.get := io.evuMreleaseDrainDone.get
+  }
+  rob.io.evuConfigPublished := io.evuConfigPublished
+  io.evuStatus := rob.io.evuStatus
   private val memCtrl = Module(new MemCtrl(params))
 
   private val disableFusion = decode.io.csrCtrl.singlestep || !decode.io.csrCtrl.fusion_enable
@@ -226,10 +242,9 @@ class CtrlBlockImp(
   pcMem.io.raddr(pcMemRdIndexes("memPred").head) := memViolation.bits.stFtqIdx.value
   redirectGen.io.memPredPcRead.data := pcMem.io.rdata(pcMemRdIndexes("memPred").head).startAddr + (RegEnable(memViolation.bits.stFtqOffset, memViolation.valid) << instOffsetBits)
 
-  for ((pcMemIdx, i) <- pcMemRdIndexes("bjuPc").zipWithIndex) {
+  for ((pcMemIdx, i) <- pcMemRdIndexes("exuPc").zipWithIndex) {
     val ren = io.toDataPath.pcToDataPathIO.fromDataPathValid(i)
     val raddr = io.toDataPath.pcToDataPathIO.fromDataPathFtqPtr(i).value
-    val roffset = io.toDataPath.pcToDataPathIO.fromDataPathFtqOffset(i)
     pcMem.io.ren.get(pcMemIdx) := ren
     pcMem.io.raddr(pcMemIdx) := raddr
     io.toDataPath.pcToDataPathIO.toDataPathPC(i) := pcMem.io.rdata(pcMemIdx).startAddr
@@ -240,24 +255,15 @@ class CtrlBlockImp(
   val newestPtr = RegEnable(io.frontend.fromFtq.newest_entry_ptr, io.frontend.fromFtq.newest_entry_en)
   val newestTargetNext = RegEnable(newestTarget, newestEn)
   for ((pcMemIdx, i) <- pcMemRdIndexes("bjuTarget").zipWithIndex) {
-    val ren = io.toDataPath.pcToDataPathIO.fromDataPathValid(i)
-    val baseAddr = io.toDataPath.pcToDataPathIO.fromDataPathFtqPtr(i).value
-    val raddr = io.toDataPath.pcToDataPathIO.fromDataPathFtqPtr(i).value + 1.U
+    val pcReadIdx = pcReadExuParams.indexOf(targetReadExuParams(i))
+    require(pcReadIdx >= 0, s"${targetReadExuParams(i).name} needs a PC read port for its target")
+    val ren = io.toDataPath.pcToDataPathIO.fromDataPathValid(pcReadIdx)
+    val baseAddr = io.toDataPath.pcToDataPathIO.fromDataPathFtqPtr(pcReadIdx).value
+    val raddr = baseAddr + 1.U
     pcMem.io.ren.get(pcMemIdx) := ren
     pcMem.io.raddr(pcMemIdx) := raddr
     val needNewest = RegNext(baseAddr === newestPtr.value)
     io.toDataPath.pcToDataPathIO.toDataPathTargetPC(i) := Mux(needNewest, newestTargetNext, pcMem.io.rdata(pcMemIdx).startAddr)
-  }
-
-  val baseIdx = params.BrhCnt
-  for ((pcMemIdx, i) <- pcMemRdIndexes("load").zipWithIndex) {
-    // load read pcMem (s0) -> get rdata (s1) -> reg next in Memblock (s2) -> reg next in Memblock (s3) -> consumed by pf (s3)
-    val ren = io.toDataPath.pcToDataPathIO.fromDataPathValid(baseIdx+i)
-    val raddr = io.toDataPath.pcToDataPathIO.fromDataPathFtqPtr(baseIdx+i).value
-    val roffset = io.toDataPath.pcToDataPathIO.fromDataPathFtqOffset(baseIdx+i)
-    pcMem.io.ren.get(pcMemIdx) := ren
-    pcMem.io.raddr(pcMemIdx) := raddr
-    io.toDataPath.pcToDataPathIO.toDataPathPC(baseIdx+i) := pcMem.io.rdata(pcMemIdx).startAddr
   }
 
   for ((pcMemIdx, i) <- pcMemRdIndexes("hybrid").zipWithIndex) {
@@ -701,12 +707,22 @@ class CtrlBlockImp(
   PipeGroupConnect(renameOut, dispatch.io.fromRename, s1_s3_redirect.valid, dispatch.io.toRenameAllFire, "renamePipeDispatch")
 
   dispatch.io.redirect := s1_s3_redirect
+  dispatch.io.evuLoadFull := io.evuLoadFull
+  dispatch.io.evuLoadPending := io.evuLoadPending
+  dispatch.io.evuStableConfig := io.evuStableConfig
+  dispatch.io.evuConfigPublished := io.evuConfigPublished
+  io.evuConfigOwner := dispatch.io.evuConfigOwner
+  io.evuLoadReserve := dispatch.io.evuLoadReserve
   val enqRob = Wire(chiselTypeOf(rob.io.enq))
   enqRob.canAccept := rob.io.enq.canAccept
   enqRob.canAcceptForDispatch := rob.io.enq.canAcceptForDispatch
   enqRob.isEmpty := rob.io.enq.isEmpty
   enqRob.resp := rob.io.enq.resp
   enqRob.needAlloc := RegNext(dispatch.io.enqRob.needAlloc)
+  rob.io.dispatchEvuMaps.foreach { count =>
+    count := PopCount(dispatch.io.enqRob.req.map(r => r.valid && !rob.io.redirect.valid &&
+      xiangshan.backend.rob.AmuCtrlBuffer.needsEvuMap(r.bits)))
+  }
   enqRob.req.zip(dispatch.io.enqRob.req).map { case (sink, source) =>
     sink.valid := RegNext(source.valid && !rob.io.redirect.valid)
     sink.bits := RegEnable(source.bits, source.valid)
@@ -716,6 +732,7 @@ class CtrlBlockImp(
   dispatch.io.enqRob.isEmpty := enqRob.isEmpty && !enqRob.req.map(_.valid).reduce(_ || _)
   dispatch.io.enqRob.resp := enqRob.resp
   rob.io.enq.needAlloc := enqRob.needAlloc
+  rob.io.dispatchDemandWithoutRob := dispatch.io.demandWithoutRob
   rob.io.enq.req := enqRob.req
   dispatch.io.robHead := rob.io.debugRobHead
   dispatch.io.stallReason <> rename.io.stallReason.out
@@ -781,6 +798,11 @@ class CtrlBlockImp(
 
   io.toTop.cpuHalt := DelayN(rob.io.cpu_halt, 5)
   io.toAmu.foreach(_ <> rob.io.amuCtrl.get)
+  io.evuCompletion.foreach { completion =>
+    rob.io.evuCompletion.get.valid := completion.valid
+    rob.io.evuCompletion.get.bits := completion.bits
+    completion.ready := rob.io.evuCompletion.get.ready
+  }
 
   io.robio.csr.perfinfo.retiredInstr <> RegNext(rob.io.csr.perfinfo.retiredInstr)
   io.robio.exception := rob.io.exception
@@ -877,7 +899,8 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val cpuHalt = Output(Bool())
   }
 
-  val toAmu = OptionWrapper(HasMatrixExtension, Decoupled(new AmuCtrlIO))
+  val toAmu = OptionWrapper(HasMatrixExtension, Decoupled(new AmuCtrlIO(compact = true)))
+  val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuCommandOutcome)))
 
   val frontend = Flipped(new FrontendToCtrlIO())
   val fromCSR = new Bundle{
@@ -956,6 +979,19 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val wbData = Flipped(MixedVec(params.genWrite2CtrlBundles))
   }
   val redirect = ValidIO(new Redirect)
+  val evuBusy = Output(Bool())
+  val evuPreflightBusy = Output(Bool())
+  val evuLoadFull = Input(Bool())
+  val evuLoadPending = Input(Bool())
+  val evuStableConfig = Input(Bool())
+  val evuConfigOwner = Output(Valid(new RobPtr))
+  val evuLoadReserve = Output(Valid(new RobPtr))
+  val evuPreflightReasons = Output(new xiangshan.evu.EvuPreflightReasons)
+  val evuRetired = Output(Valid(new xiangshan.evu.EvuRetiredCommand(p(ExternalVectorKey), (new RobPtr).getWidth)))
+  val evuMreleaseDrainRequest = Option.when(p(ExternalVectorKey).enable)(Decoupled(UInt((new RobPtr).getWidth.W)))
+  val evuMreleaseDrainDone = Option.when(p(ExternalVectorKey).enable)(Input(Valid(UInt((new RobPtr).getWidth.W))))
+  val evuConfigPublished = Input(Valid(UInt((new RobPtr).getWidth.W)))
+  val evuStatus = Output(Valid(new EvuStatus))
   val fromMem = new Bundle {
     val stIn = Vec(params.StaExuCnt, Flipped(ValidIO(new DynInst))) // use storeSetHit, ssid, robIdx
     val violation = Flipped(ValidIO(new Redirect))

@@ -8,6 +8,7 @@ import utils.OptionWrapper
 import xiangshan.backend.BackendParams
 import xiangshan.backend.Bundles.{ExuOutput, WriteBackBundle}
 import xiangshan.backend.datapath.DataConfig._
+import xiangshan.backend.fu.FuConfig
 import xiangshan.backend.regfile.RfWritePortWithConfig
 import xiangshan.{Redirect, XSBundle, XSModule}
 import xiangshan.SrcType.v0
@@ -232,9 +233,11 @@ class WbDataPath(params: BackendParams)(implicit p: Parameters) extends XSModule
 
       println(s"[WbDataPath] exu: ${exuOut.bits.params.exuIdx}, uncertain: ${exuOut.bits.params.hasUncertainLatency}, certain: ${exuOut.bits.params.latencyCertain}")
 
-      // only EXUs with uncertain latency need result of arbiter
-      // the result data can be maintained until getting success in arbiter
-      if (exuOut.bits.params.hasUncertainLatency) {
+      // A scalar EVU result can also reach this port after a queued load's
+      // preflight writeback. Its original issue-time RF reservation has then
+      // expired. The decoupled producer holds SETVL[I] until the port accepts it.
+      val afterEvuPreflight = exuOut.bits.params.fuConfigs.contains(FuConfig.EvuCfg)
+      if (exuOut.bits.params.hasUncertainLatency || afterEvuPreflight) {
         exuOut.ready := intArbiterInput.ready && intWrite || fpArbiterInput.ready && fpWrite || vfArbiterInput.ready && vfWrite || v0ArbiterInput.ready && v0Write || vlArbiterInput.ready && vlWrite || notWrite
       } else {
         exuOut.ready := true.B

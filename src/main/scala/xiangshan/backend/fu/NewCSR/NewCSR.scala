@@ -122,6 +122,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   import CSRConfig._
 
   val io = IO(new Bundle {
+    val evu = new xiangshan.evu.EvuCSRCoreIO(p(ExternalVectorKey), (new RobPtr).getWidth)
     val fromTop = Input(new Bundle {
       val hartId = UInt(hartIdLen.W)
       val clintTime = Input(ValidIO(UInt(64.W)))
@@ -336,7 +337,58 @@ class NewCSR(implicit val p: Parameters) extends Module
   dontTouch(gitCommitSHA)
   dontTouch(gitDirty)
 
-  private val wenLegal = permitMod.io.out.hasLegalWen
+  private val evuBank = Option.when(p(ExternalVectorKey).enable)(Module(new EvuCSR(p(ExternalVectorKey), (new RobPtr).getWidth)))
+  private val evuPorts = evuBank.map { bank =>
+    // Match the existing ROB -> CSR publication latency and DiffInstrCommit(delay=3).
+    val acceptedD1 = RegNext(io.evu.accepted, 0.U.asTypeOf(io.evu.accepted))
+    bank.io.accepted := RegNext(acceptedD1, 0.U.asTypeOf(io.evu.accepted))
+    bank.io.completed := RegNext(io.evu.completed, 0.U.asTypeOf(io.evu.completed))
+    bank.io.drain := io.evu.drainResult
+    bank.io.busy := io.evu.busy
+    io.evu.config := bank.io.config
+    io.evu.configPublished := bank.io.configPublished
+    val cfgInFlight = Seq(io.evu.accepted, acceptedD1, bank.io.accepted).map { event =>
+      val f7 = event.bits.command.instr(31, 25)
+      event.valid && (f7 === xiangshan.evu.EvuIsa.setvl || f7 === xiangshan.evu.EvuIsa.setvli)
+    }.reduce(_ || _)
+    val changing = Seq(xiangshan.evu.EvuCSRs.cfg, xiangshan.evu.EvuCSRs.state)
+      .map(a => bank.io.write(xiangshan.evu.EvuCSRs.addresses.indexOf(a)).valid).reduce(_ || _)
+    val fault = bank.io.read(xiangshan.evu.EvuCSRs.addresses.indexOf(xiangshan.evu.EvuCSRs.status))(1) ||
+      (io.evu.completed.valid && io.evu.completed.bits.exception) ||
+      (bank.io.completed.valid && bank.io.completed.bits.exception) ||
+      (bank.io.drain.valid && bank.io.drain.bits.exception)
+    io.evu.preflightConfigReady := bank.io.configured && !bank.io.config.vill && !cfgInFlight && !changing && !fault
+    io.evu.configured := bank.io.configured
+    io.evu.state := bank.io.state
+    io.evu.permitted := !privState.isVirtual && bank.io.state =/= 0.U &&
+      (isModeM || mstateen0.regOut.C.asBool &&
+        (isModeHS && bank.io.supervisorEnable || isModeHU && bank.io.userEnable && sstateen0.regOut.C.asBool))
+    SeqMap.from(xiangshan.evu.EvuCSRs.addresses.zipWithIndex.map { case (a, i) =>
+      val port = Wire(new CSRAddrWriteBundle(new OneFieldBundle))
+      bank.io.write(i).valid := port.wen
+      bank.io.write(i).data := port.wdata
+      a -> (port, bank.io.read(i))
+    })
+  }.getOrElse(SeqMap.empty[Int, (CSRAddrWriteBundle[OneFieldBundle], UInt)])
+  if (!p(ExternalVectorKey).enable) {
+    io.evu.config := 0.U.asTypeOf(io.evu.config)
+    io.evu.configPublished := 0.U.asTypeOf(io.evu.configPublished)
+    io.evu.preflightConfigReady := false.B
+    io.evu.configured := false.B
+    io.evu.state := 0.U
+    io.evu.permitted := false.B
+  }
+  io.evu.wantDrain := false.B
+  mstatus.evuState := io.evu.state
+  private val evuAddress = xiangshan.evu.EvuCSRs.contains(addr)
+  private val evuCapabilityAccess = addr === xiangshan.evu.EvuCSRs.vlenb.U ||
+    addr === xiangshan.evu.EvuCSRs.capability.U
+  private val evuIllegal = (ren || wen) && evuAddress && (
+    !p(ExternalVectorKey).enable.B || privState.isVirtual ||
+      (wen && addr === xiangshan.evu.EvuCSRs.cfg.U && !isModeM) ||
+      Mux(addr === xiangshan.evu.EvuCSRs.state.U, !isModeM,
+        !evuCapabilityAccess && !io.evu.permitted))
+  private val wenLegal = permitMod.io.out.hasLegalWen && !evuIllegal
 
   val legalSret  = permitMod.io.out.hasLegalSret
   val legalMret  = permitMod.io.out.hasLegalMret
@@ -356,7 +408,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     customCSRMap ++
     indCSRMap ++
     pmpCSRMap ++
-    pmaCSRMap
+    pmaCSRMap ++ evuPorts
 
   val csrMods: Seq[CSRModule[_]] =
     machineLevelCSRMods ++
@@ -382,7 +434,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     indCSROutMap ++
     customCSROutMap ++
     pmpCSROutMap ++
-    pmaCSROutMap
+    pmaCSROutMap ++ SeqMap.from(evuPorts.map { case (a, (_, data)) => a -> data })
 
   // interrupt
   val nmip = RegInit(new NonMaskableIRPendingBundle, (new NonMaskableIRPendingBundle).init)
@@ -1147,7 +1199,7 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   io.out.valid := (waitIMSICValid || state === s_finish) && !redirectFlush
   io.out.bits.EX_II := DataHoldBypass(Mux1H(Seq(
-    normalCSRValid -> (permitMod.io.out.EX_II || noCSRIllegal),
+    normalCSRValid -> (permitMod.io.out.EX_II || noCSRIllegal || evuIllegal),
     waitIMSICValid -> imsic_EX_II,
   )), false.B, normalCSRValid || waitIMSICValid)
   io.out.bits.EX_VI := DataHoldBypass(Mux1H(Seq(
@@ -1649,6 +1701,21 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffCriticalErrorEvent.coreid := hartId
     diffCriticalErrorEvent.criticalError := io.status.criticalErrorState
 
+    evuBank.foreach { bank =>
+      val drainEvent = DifftestModule(new DiffEvuDrainEvent, delay = 1)
+      drainEvent.coreid := hartId
+      drainEvent.valid := io.evu.drainResult.valid
+      drainEvent.fflags := io.evu.drainResult.bits.fflags
+      drainEvent.exception := io.evu.drainResult.bits.exception
+      drainEvent.cause := io.evu.drainResult.bits.cause
+      drainEvent.pc := io.evu.drainResult.bits.pc
+      drainEvent.tval := io.evu.drainResult.bits.tval
+      drainEvent.tvalValid := io.evu.drainResult.bits.tvalValid
+      val diffEvuCSR = DifftestModule(new DiffEvuCSRState)
+      diffEvuCSR.coreid := hartId
+      diffEvuCSR.valid := true.B
+      diffEvuCSR.value := bank.io.snapshot
+    }
     val diffCSRState = DifftestModule(new DiffCSRState)
     diffCSRState.coreid         := hartId
     diffCSRState.privilegeMode  := privState.PRVM.asUInt

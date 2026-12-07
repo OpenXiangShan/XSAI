@@ -98,6 +98,7 @@ class PerfCounterIO(implicit p: Parameters) extends XSBundle {
 }
 
 class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
+  val evu = new xiangshan.evu.EvuCSRCoreIO(p(ExternalVectorKey), (new RobPtr).getWidth)
   val hartId = Input(UInt(hartIdLen.W))
   // output (for func === CSROpType.jmp)
   val perf = Input(new PerfCounterIO)

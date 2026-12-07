@@ -41,6 +41,7 @@ import xiangshan.frontend.FtqPtr
 import xiangshan.mem.{LqPtr, LsqEnqIO, SqPtr, MlsqPtr}
 import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfo, LsTopdownInfo}
 import xiangshan.backend.fu.matrix.Bundles.AmuCtrlIO
+import xiangshan.evu.{EvuStatus, EvuCommandOutcome}
 import xiangshan.backend.fu.vector.Bundles.VType
 import xiangshan.backend.rename.SnapshotGenerator
 import yunsuan.VfaluType
@@ -66,6 +67,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val hartId = Input(UInt(hartIdLen.W))
     val redirect = Input(Valid(new Redirect))
     val enq = new RobEnqIO
+    val dispatchEvuMaps = Option.when(p(ExternalVectorKey).enable)(Input(UInt(log2Ceil(RenameWidth + 1).W)))
+    val dispatchDemandWithoutRob = Input(Bool())
     val flushOut = ValidIO(new Redirect)
     val exception = ValidIO(new ExceptionInfo)
     // exu + brq
@@ -140,7 +143,16 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     })
 
     // to AMU
-    val amuCtrl = OptionWrapper(HasMatrixExtension, DecoupledIO(new AmuCtrlIO))
+    val amuCtrl = OptionWrapper(HasMatrixExtension, DecoupledIO(new AmuCtrlIO(compact = true)))
+    val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuCommandOutcome)))
+    val evuBusy = Output(Bool())
+    val evuPreflightBusy = Output(Bool())
+    val evuPreflightReasons = Output(new xiangshan.evu.EvuPreflightReasons)
+    val evuRetired = Output(Valid(new xiangshan.evu.EvuRetiredCommand(p(ExternalVectorKey), (new RobPtr).getWidth)))
+    val evuMreleaseDrainRequest = Option.when(p(ExternalVectorKey).enable)(Decoupled(UInt((new RobPtr).getWidth.W)))
+    val evuMreleaseDrainDone = Option.when(p(ExternalVectorKey).enable)(Input(Valid(UInt((new RobPtr).getWidth.W))))
+    val evuConfigPublished = Input(Valid(UInt((new RobPtr).getWidth.W)))
+    val evuStatus = Output(Valid(new EvuStatus))
   })
 
   val exuWBs: Seq[ValidIO[ExuOutput]] = io.exuWriteback.filter(!_.bits.params.hasStdFu).toSeq
@@ -195,30 +207,26 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Enqueue (from dispatch)
    */
   // special cases
-  val hasBlockBackward = RegInit(false.B)
+  private val backwardBarrier = Module(new RobEnqueueBarrier((new RobPtr).getWidth))
+  val hasBlockBackward = backwardBarrier.io.blocked
   val hasWaitForward = RegInit(false.B)
   val enqPtr = enqPtrVec(0)
   val deqPtr = deqPtrVec(0)
   val walkPtr = walkPtrVec(0)
   val allocatePtrVec = VecInit((0 until RenameWidth).map(i => enqPtrVec(PopCount(io.enq.req.take(i).map(req => req.valid && req.bits.firstUop)))))
+  val dispatchCapacity = allowEnqueueForDispatch && rab.io.canEnqForDispatch &&
+    vtypeBuffer.io.canEnqForDispatch && !io.fromVecExcpMod.busy &&
+    amuBuffer.map(_.io.canEnqueueForDispatch).getOrElse(true.B)
+  io.enq.canAcceptForDispatch := dispatchCapacity && !hasBlockBackward
   if (HasMatrixExtension) {
     io.enq.canAccept := (
         allowEnqueue && !hasBlockBackward && rab.io.canEnq && vtypeBuffer.io.canEnq
       && !io.fromVecExcpMod.busy && amuBuffer.get.io.canEnqueue
     )
-    io.enq.canAcceptForDispatch := (
-        allowEnqueueForDispatch && !hasBlockBackward && rab.io.canEnqForDispatch
-      && vtypeBuffer.io.canEnqForDispatch && !io.fromVecExcpMod.busy
-      && amuBuffer.get.io.canEnqueueForDispatch
-    )
   } else {
     io.enq.canAccept := (
         allowEnqueue && !hasBlockBackward && rab.io.canEnq && vtypeBuffer.io.canEnq
       && !io.fromVecExcpMod.busy
-    )
-    io.enq.canAcceptForDispatch := (
-        allowEnqueueForDispatch && !hasBlockBackward && rab.io.canEnqForDispatch
-      && vtypeBuffer.io.canEnqForDispatch && !io.fromVecExcpMod.busy
     )
   }
   io.enq.resp := allocatePtrVec
@@ -445,11 +453,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     io.toDecode.commitMcfg := 0.U.asTypeOf(io.toDecode.commitMcfg)
   }
 
-  // When blockBackward instruction leaves Rob (commit or walk), hasBlockBackward should be set to false.B
-  // To reduce registers usage, for hasBlockBackward cases, we allow enqueue after ROB is empty.
-  when(isEmpty) {
-    hasBlockBackward := false.B
-  }
+  // Ordinary EVU memory has already passed non-speculative preflight when it
+  // retires. Let the next command enter while its external Ack is outstanding.
+  // A SETVLI can also release after its own legal configuration is visible.
+  backwardBarrier.io.robEmpty := isEmpty
+  backwardBarrier.io.evuBusy := amuBuffer.map(_.io.evuBusy).getOrElse(false.B)
+  backwardBarrier.io.configPublished := io.evuConfigPublished
+  backwardBarrier.io.cancel := io.redirect.valid || io.flushOut.valid
   // When any instruction commits, hasNoSpecExec should be set to false.B
   when(io.commits.hasWalkInstr || io.commits.hasCommitInstr) {
     hasWaitForward := false.B
@@ -508,11 +518,47 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
+  backwardBarrier.io.enqueue.valid := false.B
+  backwardBarrier.io.enqueue.bits := false.B
+  val enqueuingSetvliBarrier = WireInit(false.B)
+  backwardBarrier.io.setvliOwner.valid := enqueuingSetvliBarrier
+  backwardBarrier.io.setvliOwner.bits := 0.U
   for (i <- 0 until RenameWidth) {
     val enqUop = io.enq.req(i)
     when(enqUop.valid && enqUop.bits.blockBackward && io.enq.canAccept) {
-      hasBlockBackward := true.B
+      backwardBarrier.io.enqueue.valid := true.B
+      val f7 = enqUop.bits.instr(31, 25)
+      enqueuingSetvliBarrier := enqUop.bits.fuType === FuType.evu.U && f7 === xiangshan.evu.EvuIsa.setvli
+      backwardBarrier.io.setvliOwner.bits := allocatePtrVec(i).asUInt
+      val ordinaryEvuMemory = p(ExternalVectorKey).enable.B &&
+        enqUop.bits.fuType === FuType.evu.U &&
+        (xiangshan.evu.EvuIsa.isLoad(f7) || xiangshan.evu.EvuIsa.isStore(f7))
+      backwardBarrier.io.enqueue.bits := ordinaryEvuMemory
     }
+  }
+  if (p(ExternalVectorKey).enable) {
+    val demanded = io.dispatchDemandWithoutRob && dispatchCapacity && state === s_idle && !io.redirect.valid && !io.flushOut.valid
+    val event = SetvliBarrierEvents(backwardBarrier.io.enqueue.valid, enqueuingSetvliBarrier,
+      hasBlockBackward, demanded, isEmpty, backwardBarrier.io.evuBusy)
+    XSPerfAccumulate("evu_setvli_barriers", backwardBarrier.io.enqueue.valid && enqueuingSetvliBarrier)
+    XSPerfAccumulate("evu_setvli_rob_nonempty_demand_cycles", event.nonempty)
+    XSPerfAccumulate("evu_setvli_drain_only_cycles", event.drainOnly)
+    // No younger command can enter while the SETVLI owns the barrier.
+    amuBuffer.foreach { buffer =>
+      val work = buffer.io.evuDrainWork.get
+      XSPerfAccumulate("evu_setvli_drain_older_only_cycles", event.drainOnly && !work.setvliOrStatus)
+      XSPerfAccumulate("evu_setvli_drain_overlap_cycles", event.drainOnly && work.nonSetvli && work.setvliOrStatus)
+      XSPerfAccumulate("evu_setvli_drain_config_status_only_cycles", event.drainOnly && !work.nonSetvli)
+    }
+    XSPerfAccumulate("evu_setvli_release_demand_cycles", event.release)
+    val early = backwardBarrier.io.releasedWhileBusy
+    val awaitingEnqueue = RegInit(false.B)
+    val entered = io.enq.canAccept && io.enq.req.map(_.valid).reduce(_ || _) &&
+      !backwardBarrier.io.cancel && state === s_idle
+    when(early) { awaitingEnqueue := true.B }
+    when(entered || backwardBarrier.io.cancel || !backwardBarrier.io.evuBusy) { awaitingEnqueue := false.B }
+    XSPerfAccumulate("evu_setvli_published_early_releases", early)
+    XSPerfAccumulate("evu_setvli_first_younger_enq_while_busy", awaitingEnqueue && entered && backwardBarrier.io.evuBusy)
   }
 
   val dispatchNum = Mux(io.enq.canAccept, PopCount(io.enq.req.map(req => req.valid && req.bits.firstUop)), 0.U)
@@ -638,7 +684,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqPtrEntryValid = deqPtrEntry.commit_v
   val deqHasFlushed = RegInit(false.B)
   val intrBitSetReg = RegNext(io.csr.intrBitSet)
-  val intrEnable = intrBitSetReg && !hasWaitForward && deqPtrEntry.interrupt_safe && !deqHasFlushed
+  val evuTrapBlocked = amuBuffer.map(_.io.evuCommittedBusy).getOrElse(false.B)
+  val intrEnable = intrBitSetReg && !hasWaitForward && deqPtrEntry.interrupt_safe && !deqHasFlushed && !evuTrapBlocked
   val deqNeedFlush = deqPtrEntry.needFlush && deqPtrEntry.commit_v && deqPtrEntry.commit_w
   val deqHitExceptionGenState = exceptionDataRead.valid && exceptionDataRead.bits.robIdx === deqPtr
   val deqNeedFlushAndHitExceptionGenState = deqNeedFlush && deqHitExceptionGenState
@@ -649,8 +696,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqHasReplayInst = deqNeedFlushAndHitExceptionGenState && exceptionDataRead.bits.replayInst
   val deqIsVlsException = deqHasException && deqPtrEntry.isVls && !exceptionDataRead.bits.isEnqExcp
   val deqIsVlsFlushPipe = deqHasFlushPipe && deqPtrEntry.isVls
-  val deqCanException = deqHasException && (!deqIsVlsException || deqVlsCanCommit)
-  val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
+  val deqCanException = deqHasException && (!deqIsVlsException || deqVlsCanCommit) && !evuTrapBlocked
+  val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit) && !evuTrapBlocked
   // delay 2 cycle wait exceptionGen out
   // vls exception can be committed only when RAB commit all its reg pairs
   deqVlsCanCommit := RegNext(RegNext((deqIsVlsException || deqIsVlsFlushPipe) && deqPtrEntry.commit_w)) && rab.io.status.commitEnd
@@ -718,6 +765,14 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   io.exception.bits.gpaddr := io.readGPAMemData.gpaddr
   io.exception.bits.isForVSnonLeafPTE := io.readGPAMemData.isForVSnonLeafPTE
   io.exception.bits.instr := RegEnable(debug_deqUop.instr, exceptionHappen)
+  io.exception.bits.evuIllegalInstr := false.B
+  amuBuffer.flatMap(_.io.evuHeadInstr).foreach { head =>
+    val evuIllegal = head.valid && !intrEnable && exceptionDataRead.bits.exceptionVec(ExceptionNO.illegalInstr)
+    val captured = RegEnable(head.bits, exceptionHappen && evuIllegal)
+    val selected = RegEnable(evuIllegal, false.B, exceptionHappen)
+    io.exception.bits.evuIllegalInstr := selected
+    when(selected) { io.exception.bits.instr := captured }
+  }
   io.exception.bits.commitType := RegEnable(deqPtrEntry.commitType, exceptionHappen)
   io.exception.bits.exceptionVec := RegEnable(exceptionDataRead.bits.exceptionVec, exceptionHappen)
   // fetch trigger fire or execute ebreak
@@ -851,6 +906,20 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val blockCommit = misPredBlock || lastCycleFlush || hasWFI || io.redirect.valid ||
     (deqNeedFlush && !deqHasFlushed) || deqFlushBlock || criticalErrorState || traceBlock
 
+  if (env.EnableDifftest && p(ExternalVectorKey).enable) {
+    // Report once per long-stalled matrix configuration, before the generic
+    // commit watchdog loses the distinction between writeback and flush waits.
+    val sameHead = RegNext(deqPtr.asUInt) === deqPtr.asUInt
+    val mcfgWait = RegInit(0.U(11.W))
+    val waiting = deqPtrEntryValid && deqPtrEntry.isMsetcfg.get && !deqHasCommitted
+    when(waiting && sameHead) {
+      when(!mcfgWait.andR) { mcfgWait := mcfgWait + 1.U }
+    }.otherwise { mcfgWait := 0.U }
+    when(waiting && sameHead && mcfgWait === 1023.U) {
+      printf(p"[EVU-MCFG-STALL] pc=0x${Hexadecimal(debug_deqUop.pc)} rob=${deqPtr.asUInt} wb=${deqPtrEntry.commit_w} uops=${robEntries(deqPtr.value).uopNum} std_wb=${robEntries(deqPtr.value).stdWritebacked} need_flush=${deqPtrEntry.needFlush} flushed=${deqHasFlushed} record=${exceptionDataRead.valid} record_rob=${exceptionDataRead.bits.robIdx.asUInt} record_match=${deqHitExceptionGenState} record_flush=${exceptionDataRead.bits.flushPipe} evu_busy=${evuTrapBlocked} can_flush=${deqCanFlushPipe} blocked=${blockCommit} state=${state}\n")
+    }
+  }
+
   io.commits.isWalk := state === s_walk
   io.commits.isCommit := state === s_idle && !blockCommit
 
@@ -900,11 +969,19 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   }
 
-  // sync fflags/dirty_fs/vxsat to csr
-  io.csr.fflags   := RegNextWithEnable(fflags)
+  // External-vector completions update the independent EVU bank only.
+  io.csr.fflags := RegNextWithEnable(fflags)
+  io.csr.vxsat := RegNextWithEnable(vxsat)
   io.csr.dirty_fs := GatedValidRegNext(dirty_fs)
   io.csr.dirty_vs := GatedValidRegNext(dirty_vs)
-  io.csr.vxsat    := RegNextWithEnable(vxsat)
+  io.evuRetired := amuBuffer.map(_.io.evuRetired).getOrElse(0.U.asTypeOf(io.evuRetired))
+  io.evuMreleaseDrainRequest.foreach { request =>
+    request.valid := amuBuffer.get.io.evuMreleaseDrainRequest.get.valid
+    request.bits := amuBuffer.get.io.evuMreleaseDrainRequest.get.bits
+    amuBuffer.get.io.evuMreleaseDrainRequest.get.ready := request.ready
+    amuBuffer.get.io.evuMreleaseDrainDone.get := io.evuMreleaseDrainDone.get
+  }
+  io.evuStatus := amuBuffer.flatMap(_.io.evuStatus).getOrElse(0.U.asTypeOf(io.evuStatus))
 
   io.csr.dirty_ms := GatedValidRegNext(dirty_ms)
 
@@ -1256,6 +1333,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       // Thus, we don't allow load/store instructions to trigger an interrupt.
       // TODO: support non-MMIO load-store instructions to trigger interrupts
       val allow_interrupts = !CommitType.isLoadStore(io.enq.req(i).bits.commitType) &&
+                             !(p(ExternalVectorKey).enable.B && io.enq.req(i).bits.fuType === FuType.evu.U &&
+                               (xiangshan.evu.EvuIsa.isLoad(io.enq.req(i).bits.instr(31, 25)) ||
+                                io.enq.req(i).bits.instr(31, 25) === xiangshan.evu.EvuIsa.setvli)) &&
                              !FuType.isFence(io.enq.req(i).bits.fuType) &&
                              !FuType.isCsr(io.enq.req(i).bits.fuType) &&
                              !io.enq.req(i).bits.isVset &&
@@ -1276,7 +1356,17 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   exceptionGen.io.redirect <> io.redirect
   exceptionGen.io.flush := io.flushOut.valid
 
-  amuBuffer.foreach(_.connectROB(this))
+  amuBuffer.foreach { buffer =>
+    buffer.connectROB(this)
+    io.evuCompletion.foreach { completion =>
+      buffer.io.evuCompletion.get.valid := completion.valid
+      buffer.io.evuCompletion.get.bits := completion.bits
+      completion.ready := buffer.io.evuCompletion.get.ready
+    }
+  }
+  io.evuBusy := amuBuffer.map(_.io.evuBusy).getOrElse(false.B)
+  io.evuPreflightBusy := amuBuffer.map(_.io.evuPreflightBusy).getOrElse(false.B)
+  io.evuPreflightReasons := amuBuffer.map(_.io.evuPreflightReasons).getOrElse(0.U.asTypeOf(io.evuPreflightReasons))
 
   val canEnqueueEG = VecInit(io.enq.req.map(req => req.valid && io.enq.canAccept))
   for (i <- 0 until RenameWidth) {

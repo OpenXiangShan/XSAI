@@ -288,6 +288,8 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
 
   when (io.ptw.resp.fire) {
     v.zip(ptwResp_EntryMatchVec).map{ case (vi, mi) => when (mi) { vi := false.B }}
+  }
+  when (io.refill) {
     io.memidx := memidx(ptwResp_EntryMatchFirst)
     io.getGpa := getGpa(ptwResp_EntryMatchFirst)
   }
@@ -347,20 +349,18 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
 class PTWNewFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameters) extends XSModule with HasPtwConst {
   require(Size >= Width)
 
-  private val LduCnt = backendParams.LduCnt
-  private val HyuCnt = backendParams.HyuCnt
   private val StaCnt = backendParams.StaCnt
-  private val MlsCnt = backendParams.MlsCnt
-  // all load execute units, including ldu and hyu
   private val LdExuCnt = backendParams.LdExuCnt
-  // all store address execute units, including sta and hyu
-  private val StaExuCnt = backendParams.StaExuCnt
+  private val loadFilterPorts = LdExuCnt + 1 // load execution ports and the stream prefetcher
+  private val evuWidth = if (p(ExternalVectorKey).enable) 1 else 0
+  private val storeStart = loadFilterPorts + evuWidth
+  private val prefetchStart = storeStart + StaCnt
+  require(Width == prefetchStart + 2)
 
   val io = IO(new PTWFilterIO(Width, hasHint = true))
 
   val load_filter = VecInit(Seq.fill(1) {
-    // +1 for prefetch
-    val load_entry = Module(new PTWFilterEntry(Width = LdExuCnt + 1, Size = loadfiltersize, hasHint = true))
+    val load_entry = Module(new PTWFilterEntry(Width = loadFilterPorts, Size = loadfiltersize, hasHint = true))
     load_entry.io
   })
 
@@ -374,11 +374,15 @@ class PTWNewFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameter
     prefetch_entry.io
   })
 
-  val filter = load_filter ++ store_filter ++ prefetch_filter
+  val evu_filter = Option.when(evuWidth != 0) {
+    Module(new PTWFilterEntry(Width = 1, Size = prefetchfiltersize)).io
+  }
+  val filter = load_filter ++ store_filter ++ prefetch_filter ++ evu_filter.toSeq
 
-  load_filter.map(_.tlb.req := io.tlb.req.take(LdExuCnt + 1))
-  store_filter.map(_.tlb.req := io.tlb.req.drop(LdExuCnt + 1).take(StaCnt))
-  prefetch_filter.map(_.tlb.req := io.tlb.req.drop(LdExuCnt + 1 + StaCnt))
+  load_filter.map(_.tlb.req := io.tlb.req.take(loadFilterPorts))
+  evu_filter.foreach(_.tlb.req.head <> io.tlb.req(loadFilterPorts))
+  store_filter.map(_.tlb.req := io.tlb.req.slice(storeStart, prefetchStart))
+  prefetch_filter.map(_.tlb.req := io.tlb.req.drop(prefetchStart))
 
   val flush = DelayN(io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed || io.csr.priv.virt_changed, FenceDelay)
   val ptwResp = RegEnable(io.ptw.resp.bits, io.ptw.resp.fire)
@@ -405,12 +409,13 @@ class PTWNewFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameter
     io.tlb.resp.bits.vector(i) := false.B
     io.tlb.resp.bits.getGpa(i) := false.B
   }
-  io.tlb.resp.bits.vector(0) := load_filter(0).refill
-  io.tlb.resp.bits.vector(LdExuCnt + 1) := store_filter(0).refill
-  io.tlb.resp.bits.vector(LdExuCnt + 1 + StaCnt) := prefetch_filter(0).refill
-  io.tlb.resp.bits.getGpa(0) := load_filter(0).getGpa
-  io.tlb.resp.bits.getGpa(LdExuCnt + 1) := store_filter(0).getGpa
-  io.tlb.resp.bits.getGpa(LdExuCnt + 1 + StaCnt) := prefetch_filter(0).getGpa
+  // Both miss filters refill the shared load DTLB. Only the load filter owns scalar replay hints.
+  io.tlb.resp.bits.vector(0) := load_filter(0).refill || evu_filter.map(_.refill).getOrElse(false.B)
+  io.tlb.resp.bits.vector(storeStart) := store_filter(0).refill
+  io.tlb.resp.bits.vector(prefetchStart) := prefetch_filter(0).refill
+  io.tlb.resp.bits.getGpa(0) := load_filter(0).getGpa || evu_filter.map(_.getGpa).getOrElse(false.B)
+  io.tlb.resp.bits.getGpa(storeStart) := store_filter(0).getGpa
+  io.tlb.resp.bits.getGpa(prefetchStart) := prefetch_filter(0).getGpa
 
   val hintIO = io.hint.getOrElse(new TlbHintIO)
   val load_hintIO = load_filter(0).hint.getOrElse(new TlbHintIO)
@@ -420,21 +425,23 @@ class PTWNewFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameter
   hintIO.resp.valid := RegNext(load_hintIO.resp.valid)
   hintIO.resp.bits := RegEnable(load_hintIO.resp.bits, load_hintIO.resp.valid)
 
+  evu_filter.foreach { evu =>
+    when (evu.refill) {
+      io.tlb.resp.bits.data.memidx := evu.memidx
+    }
+  }
   when (load_filter(0).refill) {
-    io.tlb.resp.bits.vector(0) := true.B
     io.tlb.resp.bits.data.memidx := load_filter(0).memidx
   }
   when (store_filter(0).refill) {
-    io.tlb.resp.bits.vector(LdExuCnt + 1) := true.B
     io.tlb.resp.bits.data.memidx := store_filter(0).memidx
   }
   when (prefetch_filter(0).refill) {
-    io.tlb.resp.bits.vector(LdExuCnt + 1 + StaCnt) := true.B
     io.tlb.resp.bits.data.memidx := 0.U.asTypeOf(new MemBlockidxBundle)
   }
 
-  val ptw_arb = Module(new RRArbiterInit(new PtwReq, 3))
-  for (i <- 0 until 3) {
+  val ptw_arb = Module(new RRArbiterInit(new PtwReq, filter.size))
+  for (i <- filter.indices) {
     ptw_arb.io.in(i).valid := filter(i).ptw.req(0).valid
     ptw_arb.io.in(i).bits.vpn := filter(i).ptw.req(0).bits.vpn
     ptw_arb.io.in(i).bits.s2xlate := filter(i).ptw.req(0).bits.s2xlate

@@ -18,7 +18,7 @@ package xiangshan
 
 import org.chipsalliance.cde.config.{Config, Field, Parameters}
 import chisel3._
-import chisel3.util.{Valid, ValidIO, log2Up, Arbiter, Decoupled}
+import chisel3.util.{Valid, ValidIO, log2Up, Arbiter, Decoupled, Cat}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.interrupts._
 import freechips.rocketchip.tile.{BusErrorUnit, BusErrorUnitParams, BusErrors}
@@ -34,6 +34,7 @@ import xiangshan.backend.trace.TraceCoreInterface
 import xiangshan.backend.fu.matrix._
 import xiangshan.backend.fu.matrix.Bundles._
 import cute.{CutePerfAsyncCrossing, CutePerfToCoreIO, XSCute}
+import xiangshan.evu.{EvuDispatchRequest, EvuCommandOutcome, EvuTop}
 
 object MatAcc extends Enumeration {
   type MatAcc = Value
@@ -56,6 +57,14 @@ class XSTile()(implicit p: Parameters) extends LazyModule
   }
   private val acceleratorCDC = coreParams.cuteProfile.cdc
   private val useAcceleratorCDC = cuteOpt.nonEmpty && acceleratorCDC.enable
+  require(!useAcceleratorCDC || cuteOpt.forall(cute => !cute.cuteParams.EnableMatrixPrefetch),
+    "Matrix prefetch notifications require a common core/accelerator clock")
+  val evuOpt = Option.when(p(ExternalVectorKey).enable)(LazyModule(new EvuTop(p(ExternalVectorKey), cpuOwnedPc = true)))
+
+  require(!p(ExternalVectorKey).enable || HasMatrixExtension,
+    "EVU requires the AMU retirement interface provided by the matrix extension")
+  require(coreParams.EnableExternalVector == p(ExternalVectorKey).enable,
+    "Use WithExternalVector to enable both the scalar dispatch path and the EVU")
 
   val enableL2 = coreParams.L2CacheParamsOpt.isDefined
   // =========== Public Ports ============
@@ -97,6 +106,20 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       }
     }
   }.flatten
+
+  val evuTLAsyncCrossing = evuOpt.flatMap { evu =>
+    if (useAcceleratorCDC) {
+      val source = LazyModule(new TLAsyncCrossingSource())
+      val sink = LazyModule(new TLAsyncCrossingSink(acceleratorCDC.tileLink))
+      source.node := evu.visibilityNode
+      sink.node := source.node
+      l2top.inner.misc_l2_pmu := sink.node
+      Some((source, sink))
+    } else {
+      l2top.inner.misc_l2_pmu := evu.visibilityNode
+      None
+    }
+  }
 
   l2top.inner.misc_l2_pmu := l2top.inner.l1i_logger := memBlock.frontendBridge.icache_node
   if (!coreParams.softPTW) {
@@ -279,6 +302,43 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       reset.asAsyncReset
     }
 
+    // A redirect is a one-cycle pulse in the core clock domain.  Do not wire
+    // that pulse directly into the accelerator clock domain: it can be missed
+    // or metastable when the external-vector clock is independent.  Encode it
+    // as a core-domain toggle and synchronize the toggle into the accelerator
+    // domain, where it is decoded back into a one-cycle flush pulse.
+    val evuFlushAccelerator = if (useAcceleratorCDC) {
+      val flushToggle = RegInit(false.B)
+      when (core.module.io.evuFlush.getOrElse(false.B)) {
+        flushToggle := ~flushToggle
+      }
+      val sync0 = withClockAndReset(acceleratorClock, acceleratorReset) {
+        RegNext(flushToggle, false.B)
+      }
+      val sync1 = withClockAndReset(acceleratorClock, acceleratorReset) {
+        RegNext(sync0, false.B)
+      }
+      withClockAndReset(acceleratorClock, acceleratorReset) {
+        val seen = RegInit(false.B)
+        val pulse = sync1 =/= seen
+        when (pulse) { seen := sync1 }
+        pulse
+      }
+    } else {
+      core.module.io.evuFlush.getOrElse(false.B)
+    }
+
+    evuOpt.foreach { evu =>
+      evu.module.clock := acceleratorClock
+      evu.module.reset := acceleratorReset
+      evuTLAsyncCrossing.foreach { case (source, sink) =>
+        source.module.clock := acceleratorClock
+        source.module.reset := acceleratorReset
+        sink.module.clock := clock
+        sink.module.reset := reset
+      }
+    }
+
     cuteOpt.foreach { case cute =>
       l2top.module.io.matrixDataOut512L2 := DontCare
       cute.module.io := DontCare
@@ -293,27 +353,49 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       }
 
       core.module.io.amuCtrl.foreach { amuCtrl =>
+        val matrixPort = cute.module.io.cute.ctrl2top.amuCtrl
+        val matrixCommand = Wire(Decoupled(chiselTypeOf(matrixPort.bits)))
+        matrixCommand.valid := amuCtrl.valid && !amuCtrl.bits.evu
+        require(matrixCommand.bits.pc.isDefined == amuCtrl.bits.pc.isDefined)
+        require(matrixCommand.bits.coreid.isDefined == amuCtrl.bits.coreid.isDefined)
+        matrixCommand.bits.op := amuCtrl.bits.op
+        matrixCommand.bits.data := amuCtrl.bits.data(matrixPort.bits.data.getWidth - 1, 0)
+        matrixCommand.bits.pc.zip(amuCtrl.bits.pc).foreach { case (sink, source) => sink := source }
+        matrixCommand.bits.coreid.zip(amuCtrl.bits.coreid).foreach { case (sink, source) => sink := source }
+
+        val evuReady = evuOpt.map { evu =>
+          val payload = amuCtrl.bits.data.asTypeOf(new EvuDispatchRequest(p(ExternalVectorKey)))
+          val dispatch = Wire(Decoupled(new EvuDispatchRequest(p(ExternalVectorKey))))
+          dispatch.valid := amuCtrl.valid && amuCtrl.bits.evu
+          dispatch.bits := payload
+          if (useAcceleratorCDC) {
+            val evuCommandCrossing = Module(new AsyncQueue(
+              new EvuDispatchRequest(p(ExternalVectorKey)),
+              acceleratorCDC.command
+            ))
+            evuCommandCrossing.io.enq_clock := clock
+            evuCommandCrossing.io.enq_reset := reset.asBool
+            evuCommandCrossing.io.deq_clock := acceleratorClock
+            evuCommandCrossing.io.deq_reset := acceleratorReset.asBool
+            evuCommandCrossing.io.enq <> dispatch
+            evu.module.io.dispatch <> evuCommandCrossing.io.deq
+          } else {
+            evu.module.io.dispatch <> dispatch
+          }
+          dispatch.ready
+        }.getOrElse(false.B)
+        amuCtrl.ready := Mux(amuCtrl.bits.evu, evuReady, matrixCommand.ready)
+
         if (useAcceleratorCDC) {
-          val commandCrossing = Module(new AsyncQueue(new AmuCtrlIO, acceleratorCDC.command))
+          val commandCrossing = Module(new AsyncQueue(chiselTypeOf(matrixPort.bits), acceleratorCDC.command))
           commandCrossing.io.enq_clock := clock
           commandCrossing.io.enq_reset := reset.asBool
           commandCrossing.io.deq_clock := acceleratorClock
           commandCrossing.io.deq_reset := acceleratorReset.asBool
-          commandCrossing.io.enq <> amuCtrl
-          val coreCommand = commandCrossing.io.deq.bits
-          val cuteCommand = cute.module.io.cute.ctrl2top.amuCtrl.bits
-          require(coreCommand.op.getWidth == cuteCommand.op.getWidth)
-          require(coreCommand.data.getWidth == cuteCommand.data.getWidth)
-          require(coreCommand.pc.isDefined == cuteCommand.pc.isDefined)
-          require(coreCommand.coreid.isDefined == cuteCommand.coreid.isDefined)
-          cute.module.io.cute.ctrl2top.amuCtrl.valid := commandCrossing.io.deq.valid
-          cuteCommand.op := coreCommand.op
-          cuteCommand.data := coreCommand.data
-          cuteCommand.pc.zip(coreCommand.pc).foreach { case (sink, source) => sink := source }
-          cuteCommand.coreid.zip(coreCommand.coreid).foreach { case (sink, source) => sink := source }
-          commandCrossing.io.deq.ready := cute.module.io.cute.ctrl2top.amuCtrl.ready
+          commandCrossing.io.enq <> matrixCommand
+          matrixPort <> commandCrossing.io.deq
         } else {
-          cute.module.io.cute.ctrl2top.amuCtrl <> amuCtrl
+          matrixPort <> matrixCommand
         }
       }
       core.module.io.amuRelease.foreach { amuRelease =>
@@ -411,6 +493,202 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       cute.module.io.hartId := io.hartId
       cute.module.io.difftestClock.foreach(_ := clock)
       cute.module.io.difftestReset.foreach(_ := reset.asBool)
+    }
+
+    // Retired xv.* commands use dispatch; the raw command port remains local.
+    // These commands are non-speculative, so a core branch redirect must not
+    // cancel them. Completion/exception reporting still needs a job-state bridge.
+    evuOpt.foreach { evu =>
+      evu.module.io.command.valid := false.B
+      evu.module.io.command.bits := DontCare
+      if (!useAcceleratorCDC) {
+        val perf = evu.module.io.perf
+        XSPerfReference("evu_memory_tag_stall_cycles", perf.memoryTagStalls, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_requests", perf.memRequests, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_responses", perf.memResponses, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_bank_conflict_cycles", perf.vrfBankConflicts, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_write_blocks_read_cycles", perf.vrfWriteBlocksRead, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_operand_wait_cycles", perf.vrfOperandWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_prefetches", perf.vrfPrefetches, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_read_grant_wait_cycles", perf.vrfReadGrantWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_read_response_wait_cycles", perf.vrfReadResponseWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_scalar_result_forwards", perf.scalarForwards, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_order_stall_cycles", perf.memoryOrderStalls, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_register_hazard_stall_cycles", perf.registerHazardStalls, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_compute_overlap_cycles", perf.memoryComputeOverlap, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_load_merges", perf.vmuLoadMerges, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_store_merges", perf.vmuStoreMerges, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_command_cycles", perf.vmuCommandCycles, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_command_peak", perf.vmuCommandPeak, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_tag_cycles", perf.memoryTagCycles, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_tag_peak", perf.memoryTagPeak, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_gets", perf.memoryGets, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_memory_puts", perf.memoryPuts, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_partial_writes", perf.vmuPartialWrites, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_buffer_full", perf.vmuBufferFull, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_ack_wait", perf.vmuAckWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vmu_entry_stalls", perf.vmuEntryStalls, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_job_full_cycles", perf.jobFullCycles, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_job_head_blocked_cycles", perf.jobHeadBlockedCycles, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_job_full_release_cycles", perf.jobFullReleaseCycles, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_dispatch_blocked_cycles", perf.execution.dispatchBlocked, XSPerfLevel.NORMAL)
+        for ((name, index) <- xiangshan.evu.common.EvuDispatchPerf.names.zipWithIndex) {
+          XSPerfReference(s"evu_dispatch_${name}_queue_blocked", perf.execution.dispatchQueueWait(index), XSPerfLevel.NORMAL)
+        }
+        XSPerfReference("evu_fma_issue_cycles", perf.execution.fmaIssue, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_load_forward_operands", perf.execution.loadForwardOperands, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_fma_no_work_cycles", perf.execution.fmaNoWork, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_fma_operand_wait_cycles", perf.execution.fmaOperandWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_fma_feedback_wait_cycles", perf.execution.fmaFeedbackWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_fma_interleave_cycles", perf.execution.fmaInterleave, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_reduction_full_cycles", perf.execution.reductionFull, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_int_candidate_idle", perf.execution.intCandidateIdle, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_int_candidate_raw", perf.execution.intCandidateRaw, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_int_candidate_destination", perf.execution.intCandidateDestination, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_int_candidate_independent", perf.execution.intCandidateIndependent, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_int_second_issues", perf.execution.intSecondIssues, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_int_second_overlap_issues", perf.execution.intSecondOverlapIssues, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_reduction_full_with_release", perf.execution.reductionReleaseFull, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_reduction_owner_reuse", perf.execution.reductionOwnerReuse, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_reduction_direct_loads", perf.execution.reductionDirectLoads, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_completion_head_write_wait", perf.execution.completionHeadWriteWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_completion_head_tracker_wait", perf.execution.completionHeadTrackerWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_completion_head_transport_wait", perf.execution.completionHeadTransportWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_exp_issue_cycles", perf.execution.expIssue, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_div_issue_cycles", perf.execution.divIssue, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_execute_dependency_wait_cycles", perf.execution.dependencyWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_execute_operand_wait_cycles", perf.execution.operandWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_execute_feedback_wait_cycles", perf.execution.feedbackWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_execute_permutation_wait_cycles", perf.execution.permutationWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_execute_writeback_wait_cycles", perf.execution.writebackWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_execute_fu_wait_cycles", perf.execution.executionWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_early_operand_reads", perf.execution.earlyOperandReads, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_slot_candidate_cycles", perf.execution.packSlotCandidates, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_slot_issues", perf.execution.packSlotIssues, XSPerfLevel.NORMAL)
+        val desc = perf.execution.packDesc
+        XSPerfReference("evu_dispatch_second_issues", perf.execution.dispatchSecondIssues, XSPerfLevel.NORMAL)
+        for ((name, i) <- xiangshan.evu.common.EvuSumLookahead.names.zipWithIndex) {
+          XSPerfReference(s"evu_sum_lookahead_$name", perf.execution.sumLookahead(i), XSPerfLevel.NORMAL)
+        }
+        XSPerfReference("evu_pack_desc_reuse_hits", desc.reuseHits, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_desc_issues", desc.issues, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_desc_captures", desc.captures, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_desc_bypass", desc.bypass, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_desc_prefetch_used", desc.prefetchUsed, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_desc_demand_reads", desc.demandReads, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_desc_prefetch_reads", desc.prefetchReads, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_pack_desc_sram_reads", desc.sramReads, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_reduction_prefetch_hints", perf.execution.reductionPrefetches, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_demand_prefetch_wait", perf.vrfDemandPrefetchWait, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_prefetch_deferred", perf.vrfPrefetchDeferred, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_prefetch_used", perf.vrfPrefetchUsed, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_vrf_prefetch_discarded", perf.vrfPrefetchDiscarded, XSPerfLevel.NORMAL)
+        for ((name, u) <- xiangshan.evu.common.EvuIdleHazards.units.zipWithIndex;
+             (kind, k) <- xiangshan.evu.common.EvuIdleHazards.kinds.zipWithIndex) {
+          XSPerfReference(s"evu_${name}_idle_dep_${kind}", perf.execution.idleHazards(u)(k), XSPerfLevel.NORMAL)
+        }
+        XSPerfReference("evu_fp_cmp_idle_amax_disjoint_waw_only", perf.execution.amaxDisjointWawIdle, XSPerfLevel.NORMAL)
+        XSPerfReference("evu_fp_cmp_amax_disjoint_waw_issues", perf.execution.amaxDisjointWawIssues, XSPerfLevel.NORMAL)
+        for ((name, index) <- xiangshan.evu.common.EvuFuPerf.names.zipWithIndex) {
+          val fu = perf.execution.byFu(index)
+          XSPerfReference(s"evu_${name}_issue", fu.issue, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_busy_cycles", fu.busy, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_dependency_wait", fu.dependencyWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_operand_wait", fu.operandWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_feedback_wait", fu.feedbackWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_permutation_wait", fu.permutationWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_writeback_wait", fu.writebackWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_fu_wait", fu.executionWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_queue_wait", fu.queueWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_dispatch_blocked", fu.dispatchBlocked, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_idle_with_work", fu.idleWithWork, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_ready_arbitration_wait", fu.readyArbitrationWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_queue_idle", fu.queueIdle, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_result_slot_wait", fu.resultSlotWait, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_priority_issues", fu.priorityIssues, XSPerfLevel.NORMAL)
+          XSPerfReference(s"evu_${name}_slide_prefetch_eligible", fu.slideLookaheadEligible, XSPerfLevel.NORMAL)
+          if (name == "fp_fma") {
+            for ((stage, i) <- xiangshan.evu.common.EvuReductionStage.names.zipWithIndex if stage != "stream") {
+              val s = fu.stages(i)
+              val prefix = s"evu_fp_fma_${stage}"
+              XSPerfReference(s"${prefix}_issues", s.issues, XSPerfLevel.NORMAL)
+              XSPerfReference(s"${prefix}_feedback_wait", s.feedback, XSPerfLevel.NORMAL)
+              XSPerfReference(s"${prefix}_operand_wait", s.operands, XSPerfLevel.NORMAL)
+              XSPerfReference(s"${prefix}_arb_lost", s.arbitrationLost, XSPerfLevel.NORMAL)
+              XSPerfReference(s"${prefix}_ordinary_ready_on_issue", s.ordinaryReadyOnIssue, XSPerfLevel.NORMAL)
+              XSPerfReference(s"${prefix}_return_issues", s.returnIssues, XSPerfLevel.NORMAL)
+            }
+          }
+        }
+      }
+      if (env.EnableDifftest) {
+        require(!useAcceleratorCDC, "EVU difftest currently requires a common core/accelerator clock")
+        val event = difftest.DifftestModule(new difftest.DiffEvuStoreEvent, delay = 3)
+        event.coreid := io.hartId
+        event.valid := evu.module.io.storeTrace.valid
+        event.addr := evu.module.io.storeTrace.bits.addr
+        event.data := evu.module.io.storeTrace.bits.data.asTypeOf(event.data)
+        event.mask := evu.module.io.storeTrace.bits.mask
+        val snapshot = evu.module.io.archSnapshot.get
+        for (reg <- 0 until p(ExternalVectorKey).vectorRegs) {
+          val vrf = difftest.DifftestModule(new difftest.DiffEvuVrfState(p(ExternalVectorKey).vlenBits / 64), delay = 3)
+          vrf.coreid := io.hartId
+          vrf.index := reg.U
+          vrf.valid := snapshot.valid
+          vrf.value := snapshot.bits.vr(reg)
+        }
+
+      }
+      val drain = core.module.io.evuDrain.get
+      if (useAcceleratorCDC) {
+        val rq = Module(new AsyncQueue(Bool(), acceleratorCDC.command))
+        rq.io.enq_clock := clock
+        rq.io.enq_reset := reset.asBool
+        rq.io.deq_clock := acceleratorClock
+        rq.io.deq_reset := acceleratorReset.asBool
+        rq.io.enq <> drain.request
+        evu.module.io.drain.request <> rq.io.deq
+        val rp = Module(new AsyncQueue(new xiangshan.evu.EvuDrainResult, acceleratorCDC.completion))
+        rp.io.enq_clock := acceleratorClock
+        rp.io.enq_reset := acceleratorReset.asBool
+        rp.io.deq_clock := clock
+        rp.io.deq_reset := reset.asBool
+        rp.io.enq <> evu.module.io.drain.response
+        drain.response <> rp.io.deq
+      } else {
+        evu.module.io.drain <> drain
+      }
+      core.module.io.evuCompletion.foreach { completion =>
+        if (useAcceleratorCDC) {
+          val evuCompletionCrossing = Module(new AsyncQueue(
+            new EvuCommandOutcome,
+            acceleratorCDC.completion
+          ))
+          evuCompletionCrossing.io.enq_clock := acceleratorClock
+          evuCompletionCrossing.io.enq_reset := acceleratorReset.asBool
+          evuCompletionCrossing.io.deq_clock := clock
+          evuCompletionCrossing.io.deq_reset := reset.asBool
+          evuCompletionCrossing.io.enq <> evu.module.io.completion
+          completion <> evuCompletionCrossing.io.deq
+        } else {
+          completion <> evu.module.io.completion
+        }
+      }
+      // xv commands reach the EVU only after architectural retirement. A core
+      // redirect therefore cannot cancel them; reset or an explicit future job
+      // cancellation command owns accelerator-domain flushing.
+      evu.module.io.flush := evuFlushAccelerator
+      // With AME selected there is no CUTE consumer.  Retired AMU entries
+      // are routed directly to the EVU dispatch adapter.
+      if (cuteOpt.isEmpty) {
+        core.module.io.amuCtrl.foreach { amuCtrl =>
+          val payload = amuCtrl.bits.data.asTypeOf(new EvuDispatchRequest(p(ExternalVectorKey)))
+          val dispatch = evu.module.io.dispatch
+          dispatch.valid := amuCtrl.valid && amuCtrl.bits.evu
+          dispatch.bits := payload
+          amuCtrl.ready := Mux(amuCtrl.bits.evu, dispatch.ready, false.B)
+        }
+      }
     }
 
     if (HasMatrixExtension && cuteOpt.isEmpty) {

@@ -41,8 +41,9 @@ import xiangshan.backend.datapath.WbConfig._
 import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath._
 import xiangshan.backend.dispatch.CoreDispatchTopDownIO
-import xiangshan.backend.exu.ExuBlock
+import xiangshan.backend.exu.{ExeUnit, ExuBlock}
 import xiangshan.backend.fu.matrix.Bundles.AmuCtrlIO
+import xiangshan.evu.{EvuAddressFault, EvuCommandOutcome, EvuIsa, EvuRangeIO, EvuRangeResult}
 import xiangshan.backend.fu.vector.Bundles.{VConfig, VType}
 import xiangshan.backend.fu.{FenceIO, FenceToSbuffer, FuConfig, FuType, PerfCounterIO}
 import xiangshan.backend.fu.NewCSR.PFEvent
@@ -209,6 +210,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 
   private val ctrlBlock = wrapper.ctrlBlock.module
   private val intScheduler: SchedulerImpBase = wrapper.intScheduler.get.module
+  intScheduler.io.evuConfigOwner.foreach(_ := ctrlBlock.io.evuConfigOwner)
   private val fpScheduler = wrapper.fpScheduler.get.module
   private val vfScheduler = wrapper.vfScheduler.get.module
   private val mfScheduler = Option.when(HasMatrixExtension)(wrapper.mfScheduler.get.get.module)
@@ -687,6 +689,54 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   csrio.fpu.dirty_fs := ctrlBlock.io.robio.csr.dirty_fs
   csrio.vpu <> WireDefault(0.U.asTypeOf(csrio.vpu)) // Todo
 
+  csrio.evu.busy := ctrlBlock.io.evuBusy
+  csrio.evu.accepted := ctrlBlock.io.evuRetired
+  ctrlBlock.io.evuConfigPublished := csrio.evu.configPublished
+  csrio.evu.completed := ctrlBlock.io.evuStatus
+  csrio.evu.drained := false.B
+  csrio.evu.drainResult := 0.U.asTypeOf(csrio.evu.drainResult)
+  io.evuDrain.foreach { drain =>
+    val certified = RegInit(false.B)
+    val outstanding = RegInit(false.B)
+    val drainForMrelease = RegInit(false.B)
+    val mreleaseOwner = RegInit(0.U((new RobPtr).getWidth.W))
+    val mrelease = ctrlBlock.io.evuMreleaseDrainRequest.get
+    val csrRequest = csrio.evu.wantDrain && !certified && !outstanding && !ctrlBlock.io.evuBusy
+    // AMU has already qualified this request against older EVU entries and
+    // their status. Do not use the global busy bit here: it also includes
+    // younger commands queued behind this release, which cannot reach the EVU
+    // until the release is issued and would otherwise deadlock the drain.
+    val mreleaseRequest = mrelease.valid && !outstanding && !csrRequest
+    drain.request.valid := csrRequest || mreleaseRequest
+    drain.request.bits := true.B
+    drain.response.ready := outstanding
+    mrelease.ready := drain.request.ready && mreleaseRequest
+    ctrlBlock.io.evuMreleaseDrainDone.get.valid := false.B
+    ctrlBlock.io.evuMreleaseDrainDone.get.bits := 0.U
+    when(drain.request.fire) {
+      outstanding := true.B
+      drainForMrelease := mreleaseRequest
+      when(mreleaseRequest) { mreleaseOwner := mrelease.bits }
+    }
+    when(drain.response.fire) {
+      outstanding := false.B
+      when(drainForMrelease) {
+        ctrlBlock.io.evuMreleaseDrainDone.get.valid := true.B
+        ctrlBlock.io.evuMreleaseDrainDone.get.bits := mreleaseOwner
+      }.otherwise {
+        certified := true.B
+      }
+      drainForMrelease := false.B
+    }
+    when(ctrlBlock.io.evuBusy) { certified := false.B }
+    when(ctrlBlock.io.evuRetired.valid) {
+      certified := false.B
+    }
+    csrio.evu.drained := certified && !ctrlBlock.io.evuBusy
+    csrio.evu.drainResult.valid := drain.response.fire && !drainForMrelease
+    csrio.evu.drainResult.bits := drain.response.bits
+  }
+
   val fromIntExuVsetVType = intExuBlock.io.vtype.getOrElse(0.U.asTypeOf((Valid(new VType))))
   val fromVfExuVsetVType = vfExuBlock.io.vtype.getOrElse(0.U.asTypeOf((Valid(new VType))))
   val fromVsetVType = Mux(fromIntExuVsetVType.valid, fromIntExuVsetVType.bits, fromVfExuVsetVType.bits)
@@ -737,15 +787,24 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 
   csrio.exception := ctrlBlock.io.robio.exception
   csrio.robDeqPtr := ctrlBlock.io.robio.robDeqPtr
-  csrio.memExceptionVAddr := io.mem.exceptionAddr.vaddr
-  csrio.memExceptionGPAddr := io.mem.exceptionAddr.gpaddr
-  csrio.memExceptionIsForVSnonLeafPTE := io.mem.exceptionAddr.isForVSnonLeafPTE
+  val evuCheckedFault = Reg(new EvuRangeResult(p(ExternalVectorKey)))
+  // ExeUnit delays the ROB trap before CSR samples the LSQ or preflight address.
+  val robTrap = ctrlBlock.io.robio.exception
+  val evuTrapSelected = p(ExternalVectorKey).enable.B && DelayN(
+    robTrap.valid && !robTrap.bits.isInterrupt && EvuIsa.isCustom(robTrap.bits.instr), ExeUnit.csrTrapDelay)
+  csrio.memExceptionVAddr := Mux(evuTrapSelected, evuCheckedFault.vaddr, io.mem.exceptionAddr.vaddr)
+  csrio.memExceptionGPAddr := Mux(evuTrapSelected, evuCheckedFault.gpaddr, io.mem.exceptionAddr.gpaddr)
+  csrio.memExceptionIsForVSnonLeafPTE := Mux(evuTrapSelected,
+    evuCheckedFault.nonLeaf, io.mem.exceptionAddr.isForVSnonLeafPTE)
   csrio.externalInterrupt := RegNext(io.fromTop.externalInterrupt)
   csrio.perf <> io.perf
   csrio.perf.retiredInstr <> ctrlBlock.io.robio.csr.perfinfo.retiredInstr
   csrio.perf.ctrlInfo <> ctrlBlock.io.perfInfo.ctrlInfo
   private val fenceio = intExuBlock.io.fenceio.get
   io.fenceio <> fenceio
+  // CPU FENCE, SFENCE/HFENCE and FENCE.I may not pass retired EVU stores.
+  // Keep the existing fence FSM and its store-buffer flush handshake.
+  fenceio.sbuffer.sbIsEmpty := io.fenceio.sbuffer.sbIsEmpty && !ctrlBlock.io.evuBusy
 
   // to fpExuBlock
   fpExuBlock.io.flush := ctrlBlock.io.toExuBlock.flush
@@ -811,6 +870,35 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   wbDataPath.io.flush := ctrlBlock.io.redirect
   wbDataPath.io.fromTop.hartId := io.fromTop.hartId
   wbDataPath.io.fromIntExu <> intExuBlock.io.out
+  ctrlBlock.io.evuLoadFull := false.B
+  ctrlBlock.io.evuLoadPending := false.B
+  ctrlBlock.io.evuStableConfig := csrio.evu.preflightConfigReady && csrio.evu.permitted
+  io.evuRange.foreach { check =>
+    val lanes = wbDataPath.io.fromIntExu.flatten.zip(intExuBlock.io.out.flatten)
+      .filter(_._2.bits.params.fuConfigs.contains(FuConfig.EvuCfg))
+    require(lanes.size == 1, "EVU preflight requires one scalar command producer")
+    val (sink, source) = lanes.head
+    val pmaWrite = csrio.customCtrl.distribute_csr.w
+    val pmaChanged = pmaWrite.valid &&
+      pmaWrite.bits.addr >= xiangshan.backend.fu.util.CSRConst.PmacfgBase.U &&
+      pmaWrite.bits.addr < (xiangshan.backend.fu.util.CSRConst.PmaaddrBase + p(xiangshan.PMParameKey).NumPMAReal).U
+    val resetPma = RegInit(true.B)
+    when(pmaChanged) { resetPma := false.B }
+    val plainMemory = if (HasBitmapCheck) {
+      val ctrl = csrio.tlb.mbmc
+      !(ctrl.BME.asBool || ctrl.CMODE.asBool || ctrl.KEYIDEN.asBool)
+    } else true.B
+    val physicalStore = resetPma && !pmaChanged && plainMemory && csrio.tlb.priv.dmode === 3.U &&
+      !csrio.tlb.priv.virt && !csrio.tlb.priv.debug && csrio.tlb.satp.mode === 0.U
+    val (full, pending) = EvuScalarPreflight.connect(source, sink, check, csrio.evu,
+      ctrlBlock.io.evuLoadReserve, ctrlBlock.io.robio.robDeqPtr, ctrlBlock.io.redirect,
+      ctrlBlock.io.evuPreflightReasons, reset.asBool, physicalStore)
+    ctrlBlock.io.evuLoadFull := full
+    ctrlBlock.io.evuLoadPending := pending
+    when(check.resp.fire && check.resp.bits.fault =/= EvuAddressFault.None) {
+      evuCheckedFault := check.resp.bits
+    }
+  }
   wbDataPath.io.fromFpExu <> fpExuBlock.io.out
   wbDataPath.io.fromVfExu <> vfExuBlock.io.out
   wbDataPath.io.fromMfExu.foreach(_ <> mfExuBlock.get.io.out)
@@ -1014,6 +1102,15 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 
   io.toTop.cpuHalted := ctrlBlock.io.toTop.cpuHalt
   io.toAmu.foreach(_ <> ctrlBlock.io.toAmu.get)
+  // EVU commands are sent through AMU only after scalar retirement.  A
+  // subsequent branch redirect is therefore not allowed to cancel them;
+  // reset (or a future explicit accelerator-cancel event) owns EVU flush.
+  io.evuFlush.foreach(_ := false.B)
+  io.evuCompletion.foreach { completion =>
+    ctrlBlock.io.evuCompletion.get.valid := completion.valid
+    ctrlBlock.io.evuCompletion.get.bits := completion.bits
+    completion.ready := ctrlBlock.io.evuCompletion.get.ready
+  }
 
   io.traceCoreInterface <> ctrlBlock.io.traceCoreInterface
 
@@ -1274,7 +1371,11 @@ class BackendIO(implicit p: Parameters, params: BackendParams) extends XSBundle 
   val fromTop = Flipped(new TopToBackendBundle)
 
   val toTop = new BackendToTopBundle
-  val toAmu = OptionWrapper(HasMatrixExtension, DecoupledIO(new AmuCtrlIO))
+  val toAmu = OptionWrapper(HasMatrixExtension, DecoupledIO(new AmuCtrlIO(compact = true)))
+  val evuDrain = OptionWrapper(p(ExternalVectorKey).enable, new xiangshan.evu.EvuDrainIO)
+  val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuCommandOutcome)))
+  val evuFlush = OptionWrapper(p(ExternalVectorKey).enable, Output(Bool()))
+  val evuRange = OptionWrapper(p(ExternalVectorKey).enable, new EvuRangeIO(p(ExternalVectorKey)))
 
   val traceCoreInterface = new TraceCoreInterface(hasOffset = true)
   val fenceio = new FenceIO

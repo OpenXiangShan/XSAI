@@ -32,6 +32,10 @@ XSAI 在香山昆明湖 V2 控制核的基础上，扩展 AME 矩阵指令译码
 
 [CUTE](https://github.com/OpenXiangShan/CUTE) 子模块实现 AI 矩阵单元（AMU）。AmuCtrl 通过 `mload`、`mma`、`mstore` 和 `mrelease` 连接矩阵单元与控制核。
 
+### 核外向量单元（EVU）
+
+选择 `DefaultExternalVectorMatrixConfig` 可启用 EVU。EVU 使用独立的向量寄存器执行长向量指令，通过共享内存与 CUTE 交接张量。[编程接口与 guest 测试](software/evu/README.md)
+
 ### 高带宽 L2 缓存（HBL2）
 
 [XSAICache](https://github.com/OpenXiangShan/XSAICache) 子模块实现 XSAI 缓存子系统。HBL2 是面向矩阵负载的高带宽 L2 架构。

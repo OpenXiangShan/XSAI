@@ -68,6 +68,12 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   private val isCSRAcc = CSROpType.isCsrAccess(func)
 
   val csrMod = Module(new NewCSR)
+  csrMod.io.evu <> csrIn.evu
+  private val evuControl = p(ExternalVectorKey).enable.B &&
+    (isCSRAcc && xiangshan.evu.EvuCSRs.requiresOrderedAccess(addr) || isMret || isSret || isMNret || isDret)
+  // Other BJU3 functions share these input bits, but not their opcode namespace.
+  // In particular MSYNCRESET aliases MINIT here while this CSR input is invalid.
+  private val evuReady = !valid || !evuControl || csrIn.evu.drained
   val trapInstMod = Module(new TrapInstMod)
   val trapTvalMod = Module(new TrapTvalMod)
   val satpFlushMod = Module(new SatpFlushMod)
@@ -108,10 +114,11 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     thisRobIdx := robIdxReg
   }
   private val redirectFlush = thisRobIdx.needFlush(io.flush)
+  csrOut.evu.wantDrain := valid && evuControl && !redirectFlush
 
   csrMod.io.in match {
     case in =>
-      in.valid := valid
+      in.valid := valid && evuReady
       in.bits.wen := csrWen
       in.bits.ren := csrRen
       in.bits.op  := CSROpType.getCSROp(func)
@@ -125,6 +132,10 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       in.bits.redirectFlush := redirectFlush
   }
   csrMod.io.trapInst := trapInstMod.io.currentTrapInst
+  when(csrIn.exception.valid && csrIn.exception.bits.evuIllegalInstr) {
+    csrMod.io.trapInst.valid := true.B
+    csrMod.io.trapInst.bits := csrIn.exception.bits.instr
+  }
   csrMod.io.fetchMalTval := trapTvalMod.io.tval
   csrMod.io.oldPrivSate := satpFlushMod.out.oldPrivState
   csrMod.io.oldSatpMode := satpFlushMod.out.oldSatpMode
@@ -318,7 +329,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   tlb.pmm := csrMod.io.tlb.pmm
 
   /** Since some CSR read instructions are allowed to be pipelined, ready/valid signals should be modified */
-  io.in.ready := csrMod.io.in.ready // Todo: Async read imsic may block CSR
+  io.in.ready := csrMod.io.in.ready && evuReady
   io.out.valid := csrModOutValid
   io.out.bits.ctrl.exceptionVec.get := exceptionVec
   io.out.bits.ctrl.flushPipe.get := flushPipe

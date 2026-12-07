@@ -324,9 +324,12 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     inst(i) := uops(i).instr.asTypeOf(new XSInstBitFields)
     isCsr(i) := inst(i).OPCODE5Bit === OPCODE5Bit.SYSTEM && inst(i).FUNCT3(1, 0) =/= 0.U
     isCsrr(i) := isCsr(i) && inst(i).FUNCT3 === BitPat("b?1?") && inst(i).RS1 === 0.U
-    isNotWaitForwardCsrr(i) := isCsrr(i) && LookupTreeDefault(
+    // An EVU drain observes prior commands. A younger preflight waiting for
+    // this CSR to retire must not enter the global busy set ahead of the read.
+    val drainRead = p(ExternalVectorKey).enable.B && xiangshan.evu.EvuCSRs.requiresOrderedAccess(inst(i).CSRIDX)
+    isNotWaitForwardCsrr(i) := isCsrr(i) && !drainRead && LookupTreeDefault(
       inst(i).CSRIDX, true.B, CSROoORead.waitForwardInOrderCsrReadList.map(_.U -> false.B))
-    isNotBlockBackwardCsrr(i) := isCsrr(i) && LookupTreeDefault(
+    isNotBlockBackwardCsrr(i) := isCsrr(i) && !drainRead && LookupTreeDefault(
       inst(i).CSRIDX, true.B, CSROoORead.blockBackwardInOrderCsrReadList.map(_.U -> false.B))
 
     /*
