@@ -43,7 +43,7 @@ static int guards_ok(uint8_t pages[3][4096]) {
 
 static void machine_finish(void) __attribute__((noreturn, used));
 static void machine_finish(void) {
-  if (fault_count != 6) ++failures;
+  if (fault_count != 8) ++failures;
   printf("EVU virtual memory: faults=%u failures=%u cause=%lu address=0x%lx\n",
     fault_count, failures, unexpected_cause, unexpected_address);
   _halt(failures ? 1 : 0);
@@ -161,6 +161,14 @@ static void check_physical_faults(void) {
   __asm__ volatile ("sfence.vma" ::: "memory");
   expect_fault(load_e0, page, 5);
   expect_fault(store_e0, page, 7);
+
+  /* A cacheable PMA mapping cannot turn a physical address below DRAM into RAM. */
+  const uintptr_t outside_ram = UINT64_C(0x40000000);
+  XV_CSR_WRITE(0x7c8, (outside_ram >> 2) | (4096 / 8 - 1));
+  XV_CSR_WRITE(0x7c0, (cfg & ~UINT64_C(0xff)) | 0x5b);
+  __asm__ volatile ("sfence.vma" ::: "memory");
+  expect_fault(load_e0, outside_ram, 5);
+  expect_fault(store_e0, outside_ram, 7);
   XV_CSR_WRITE(0x7c0, cfg);
   XV_CSR_WRITE(0x7c8, addr);
   __asm__ volatile ("sfence.vma" ::: "memory");

@@ -844,7 +844,12 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val responseWrite = tlb.resp.bits.memidx.is_st
     val page = Mux(responseWrite, exception.pf.st, exception.pf.ld)
     val guest = Mux(responseWrite, exception.gpf.st, exception.gpf.ld)
-    val access = Mux(responseWrite, exception.af.st, exception.af.ld)
+    // The EVU issues whole cache lines to HBL2. A software-writable PMA entry
+    // can narrow access to DRAM, but cannot extend the physical RAM aperture.
+    val line = tlb.resp.bits.paddr.head
+    val lineLast = line | 63.U
+    val inRam = PmemRanges.map(r => r.cover(line) && r.cover(lineLast)).foldLeft(false.B)(_ || _)
+    val access = Mux(responseWrite, exception.af.st, exception.af.ld) || !inRam
     translated.valid := tlb.resp.valid
     translated.bits.tag := tlb.resp.bits.memidx.idx(lookup.bits.tag.getWidth - 1, 0)
     translated.bits.answer.paddr := tlb.resp.bits.paddr.head
