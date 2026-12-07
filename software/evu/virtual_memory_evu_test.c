@@ -3,9 +3,8 @@
 #include <stdint.h>
 #include "evu_csr.h"
 
-/* Build on the server with NAME=virtual_memory_evu_test. All guest addresses
- * below are virtual; consecutive pages deliberately map across a guard page.
- */
+/* S-mode uses two consecutive virtual pages separated by a physical guard page.
+ * M-mode tests physical attributes and address checks before enabling Sv39. */
 #define INPUT_VA UINT64_C(0x40000ffc)
 #define OUTPUT_VA UINT64_C(0x40002ffc)
 #define PTE_RW UINT64_C(0xc7)
@@ -19,6 +18,7 @@ static uint8_t output_pages[3][4096] __attribute__((aligned(4096)));
 static uint32_t checkpoint[EVU_ELEMENTS] __attribute__((aligned(64)));
 static volatile unsigned failures, fault_stage, fault_count;
 static volatile uint64_t unexpected_cause, unexpected_address;
+static volatile uintptr_t expected_pc, expected_cause, expected_address;
 
 static uint64_t pte(const void *address, uint64_t flags) {
   return (((uintptr_t)address >> 12) << 10) | flags;
@@ -43,7 +43,7 @@ static int guards_ok(uint8_t pages[3][4096]) {
 
 static void machine_finish(void) __attribute__((noreturn, used));
 static void machine_finish(void) {
-  if (fault_count != 2) ++failures;
+  if (fault_count != 6) ++failures;
   printf("EVU virtual memory: faults=%u failures=%u cause=%lu address=0x%lx\n",
     fault_count, failures, unexpected_cause, unexpected_address);
   _halt(failures ? 1 : 0);
@@ -63,8 +63,21 @@ static void finish_after_trap(void) {
  */
 static void trap_body(void) __attribute__((used, noinline, optnone));
 static void trap_body(void) {
-  uintptr_t cause, address;
-  __asm__ volatile ("csrr %0, mcause\ncsrr %1, mtval" : "=r"(cause), "=r"(address));
+  const uintptr_t cause = XV_CSR_READ(mcause);
+  const uintptr_t address = XV_CSR_READ(mtval);
+  if (expected_pc) {
+    if (XV_CSR_READ(mepc) != expected_pc || cause != expected_cause || address != expected_address) {
+      ++failures;
+      unexpected_cause = cause;
+      unexpected_address = address;
+      finish_after_trap();
+      return;
+    }
+    XV_CSR_WRITE(mepc, expected_pc + 4);
+    expected_pc = 0;
+    ++fault_count;
+    return;
+  }
   if (cause == 9 && fault_stage == 0) {
     finish_after_trap();
     return;
@@ -108,6 +121,61 @@ static void trap_entry(void) {
     "ld a4, 64(sp)\nld a5, 72(sp)\nld a6, 80(sp)\nld a7, 88(sp)\n"
     "ld t3, 96(sp)\nld t4, 104(sp)\nld t5, 112(sp)\nld t6, 120(sp)\n"
     "addi sp, sp, 128\nmret\n");
+}
+
+/* The function address is the exact PC of the four-byte trapping instruction. */
+__attribute__((naked)) static void load_e0(uintptr_t address) {
+  __asm__ volatile (".insn r 0x0b, 2, 0x52, x3, a0, x0\nret");
+}
+
+__attribute__((naked)) static void store_e0(uintptr_t address) {
+  __asm__ volatile (".insn r 0x0b, 2, 0x53, x3, a0, x0\nret");
+}
+
+static void expect_fault(void (*access)(uintptr_t), uintptr_t address, unsigned cause) {
+  expected_address = address;
+  expected_cause = cause;
+  expected_pc = (uintptr_t)access;
+  access(address);
+  if (expected_pc) {  /* the instruction returned without taking a trap */
+    expected_pc = 0;
+    ++failures;
+  }
+}
+
+static void check_physical_faults(void) {
+  const uintptr_t page = (uintptr_t)input_pages[0];
+  const uintptr_t cfg = XV_CSR_READ(0x7c0);    /* pmacfg0, eight entries */
+  const uintptr_t addr = XV_CSR_READ(0x7c8);   /* pmaaddr0 */
+  const uint64_t evcfg = XV_CSR_READ(XV_EVCFG);
+  xv_setvli(1, 0x10);
+  memset(input_pages[0], 0xa5, 64);
+  checkpoint[0] = 0x12345678;
+  __asm__ volatile ("fence rw, rw" ::: "memory");
+  XV_LOAD_E0(3, checkpoint);
+  EVU_SYNC();
+
+  /* Entry zero overrides DRAM for exactly one 4 KiB page: NAPOT, RW, C=0. */
+  XV_CSR_WRITE(0x7c8, (page >> 2) | (4096 / 8 - 1));
+  XV_CSR_WRITE(0x7c0, (cfg & ~UINT64_C(0xff)) | 0x1b);
+  __asm__ volatile ("sfence.vma" ::: "memory");
+  expect_fault(load_e0, page, 5);
+  expect_fault(store_e0, page, 7);
+  XV_CSR_WRITE(0x7c0, cfg);
+  XV_CSR_WRITE(0x7c8, addr);
+  __asm__ volatile ("sfence.vma" ::: "memory");
+
+  /* Each access also wraps its last byte. Natural alignment takes priority. */
+  expect_fault(load_e0, UINTPTR_MAX, 4);
+  expect_fault(store_e0, UINTPTR_MAX, 6);
+  checkpoint[0] = 0;
+  __asm__ volatile ("fence rw, rw" ::: "memory");
+  XV_STORE_E0(3, checkpoint);
+  EVU_SYNC();
+  if (checkpoint[0] != 0x12345678) ++failures;
+  for (unsigned i = 0; i < 64; ++i)
+    if (input_pages[0][i] != 0xa5) ++failures;
+  xv_restore_config(evcfg);
 }
 
 static void supervisor_main(void) __attribute__((noreturn, used));
@@ -170,6 +238,7 @@ static void evu_vm_main(void) {
   __asm__ volatile ("csrsi 0x744, 8" ::: "memory");
   __asm__ volatile ("csrw pmpaddr0, %0\ncsrw pmpcfg0, %1\ncsrw mtvec, %2\ncsrw medeleg, zero\ncsrw mideleg, zero"
     :: "r"(pmp_limit), "r"(pmp_permissions), "r"(trap) : "memory");
+  check_physical_faults();
   uintptr_t status;
   __asm__ volatile ("csrr %0, mstatus" : "=r"(status));
   status = (status & ~((UINT64_C(3) << 11) | (UINT64_C(1) << 17) | 8)) | (UINT64_C(1) << 11);
