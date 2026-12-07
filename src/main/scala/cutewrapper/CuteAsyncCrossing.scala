@@ -130,4 +130,10 @@ class CutePerfAsyncCrossing(params: CutePerfAsyncParams)(implicit p: Parameters)
 
   io.sink.backendEvents := sinkEvents.take(CutePerfEventCounts.Backend)
   io.sink.memEvents := sinkEvents.drop(CutePerfEventCounts.Backend)
+  // These cycle-local probes are observed in CUTE's clock domain. XSCore
+  // consumes only the event deltas reconstructed above.
+  io.sink.localMMU := 0.U.asTypeOf(io.sink.localMMU)
+  io.sink.trLoader0 := 0.U.asTypeOf(io.sink.trLoader0)
+  io.sink.trLoader1 := 0.U.asTypeOf(io.sink.trLoader1)
+  io.sink.accLoader0 := 0.U.asTypeOf(io.sink.accLoader0)
 }
