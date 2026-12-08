@@ -34,7 +34,7 @@ The [CUTE](https://github.com/OpenXiangShan/CUTE) submodule implements the AI Ma
 
 ### External Vector Unit (EVU)
 
-Select `DefaultExternalVectorMatrixConfig` to execute long-vector instructions on the EVU. It has its own vector registers and exchanges tensors with CUTE through shared memory. See the [programming interface and guest tests](software/evu/README.md).
+Select `DefaultExternalVectorMatrixConfig` to execute long-vector instructions on the EVU. It has its own vector registers and exchanges tensors with CUTE through shared memory. The guest library, tests and applications live in [nexus-am-ame](https://github.com/OurCompArchGroup/nexus-am-ame).
 
 ### High-Bandwidth L2 Cache (HBL2)
 
