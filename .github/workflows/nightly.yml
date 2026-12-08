@@ -51,9 +51,9 @@ jobs:
             --llvm-profdata llvm-profdata --trace-fst
       - name: Save artifact
         run: |
-          mkdir -p ${EMU_HOME}
-          cp -L ${GITHUB_WORKSPACE}/build/emu ${EMU_HOME}/emu
-          cp -L ${GITHUB_WORKSPACE}/ready-to-run/riscv64-nemu-interpreter-so ${EMU_HOME}/riscv64-nemu-interpreter-so
+          mkdir -p "$EMU_HOME"
+          cp -L "$GITHUB_WORKSPACE/build/emu" "$GITHUB_WORKSPACE/build/difftest-mma-worker" \
+            "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-so" "$EMU_HOME/"
 
   nightly-checkpoints:
     runs-on: [bosc, node]
@@ -110,6 +110,22 @@ jobs:
           cat "$SCORE_FILE" >> $GITHUB_STEP_SUMMARY
           echo '' >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
+      - &check-workload-results
+        name: Check workload results
+        shell: bash
+        run: |
+          # perf_trigger can exit successfully even when workloads failed.
+          if ! counts=$(grep -E '^Workloads[[:blank:]]*:' "$SCORE_FILE") ||
+             [[ ! "$counts" =~ ^Workloads[[:blank:]]*:[[:blank:]]*([0-9]+)/([0-9]+)[[:space:]]*$ ]]; then
+            echo "::error::Missing or invalid workload count in $SCORE_FILE" >&2
+            exit 1
+          fi
+          passed=${BASH_REMATCH[1]}
+          total=${BASH_REMATCH[2]}
+          if (( 10#$total == 0 || 10#$passed != 10#$total )); then
+            echo "::error::Workload regression failed ($passed/$total passed). See $SCORE_FILE" >&2
+            exit 1
+          fi
 
   emu-xsai-performance:
     runs-on: [bosc, node]
@@ -184,6 +200,7 @@ jobs:
             --result-path "$SPEC_DIR" \
             --report \
             > "$SCORE_FILE"
+      - *check-workload-results
 
   emu-xsai-performance-summary:
     runs-on: [bosc, node]
