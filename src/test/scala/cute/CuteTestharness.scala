@@ -558,9 +558,10 @@ class ObserveStateMachine(top: XSCuteTopImpl)(implicit p: Parameters) {
         observe_cycles := observe_cycles + 1.U
         when(top.io.ctrl2top.mrelease.valid) { // TODO: set the condition for finishing observation
           state := ObserveState.sDone
-          val token_bits = top.io.ctrl2top.mrelease.bits.msyncRd.asUInt
-          val token_id = OHToUInt(token_bits)
-          printf("ObserveSM: Final observation completed at cycle %d, release token %b, %d\n", cycle_cnt, token_bits, token_id)
+          val msync_mask = top.io.ctrl2top.mrelease.bits.msyncRd.asUInt
+          val msync_idx = OHToUInt(msync_mask)
+          printf("ObserveSM: Final observation completed at cycle %d, mrelease msync mask %b, index %d\n",
+                 cycle_cnt, msync_mask, msync_idx)
         }
       }
       
