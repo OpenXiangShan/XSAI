@@ -233,10 +233,10 @@ class EvuCvtIntegrationSpec extends AnyFlatSpec with ChiselScalatestTester with 
           dut.io.command.valid.poke(false.B)
           commands += 1
         }
-        def waitFor(job: Int = 0, flags: Int = 0, illegal: Boolean = false): Unit = {
+        def waitFor(job: Int = 0, flags: Int = 0, illegal: Boolean = false, saturated: Boolean = false): Unit = {
           until(completed.contains(job), s"complete job=$job")
           withClue(s"job=$job cycle=$cycles: ") {
-            completed(job) shouldBe Completion(flags, illegal, if (illegal) 1 else 0, false)
+            completed(job) shouldBe Completion(flags, illegal, if (illegal) 1 else 0, saturated)
           }
         }
         def load(reg: Int, bits: BigInt, job: Int = 0, wait: Boolean = true): Unit = {
@@ -550,6 +550,19 @@ class EvuCvtIntegrationSpec extends AnyFlatSpec with ChiselScalatestTester with 
         send(0x7c, 8, 4, 1, vs1 = 4, job = 5)
         waitFor(5)
         checkReg(8, withTail(Seq(bf(2f * a16.head)), 16), "BF16 flush and source alias")
+
+        // Narrow two signed words at shift zero. Only the first halfword saturates.
+        load(4, pack(Seq(BigInt(100000), BigInt(7)), 32))
+        load(8, sentinel)
+        send(0x6b, 8, 4, 2, sew = 1)
+        waitFor(saturated = true)
+        checkReg(8, (sentinel & ~mask(32)) | 0x00077fff, "vnclip saturation and tail")
+
+        load(4, fp(-1f))
+        load(8, sentinel)
+        send(0x60, 8, 4, 1)
+        waitFor(flags = 16)
+        checkReg(8, (sentinel & ~mask(32)) | 0x7fc00000, "sqrt invalid and tail")
         completionOrder.size shouldBe (commands - 2)
         assert(scenarios >= 180 && comparisons > 90000 && requests > 0)
         println(s"EVU_CVT_INTEGRATION_PASS operations=${ops.size} scenarios=$scenarios byteComparisons=$comparisons commands=$commands memoryRequests=$requests cycles=$cycles forwarding=$forwarding")

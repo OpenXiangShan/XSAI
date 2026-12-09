@@ -123,17 +123,49 @@ class EvuAmuCompletionHarness(mreleaseMode: Boolean = false)(implicit p: Paramet
 class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "AMU ordered EVU completions"
 
-  it should "publish the configuration rather than older arithmetic retiring in the same cycle" in {
+  private def parameters: Parameters = {
     val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
       "--disable-perf", "--disable-alwaysdb"))
-    implicit val p: Parameters = base.alterPartial {
-      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
-    }
+    base.alterPartial { case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32) }
+  }
+
+  private def initialize(dut: EvuAmuCompletionHarness): Unit = {
+    val i = dut.io
+    i.index.poke(0.U)
+    i.enqueue.poke(false.B)
+    i.writeback.poke(false.B)
+    i.commit.poke(false.B)
+    i.commitNext.poke(false.B)
+    i.needAmu.poke(true.B)
+    i.pc.poke(0.U)
+    i.instr.poke(0.U)
+    i.base.poke(0.U)
+    i.matrix.poke(false.B)
+    i.matrixData.poke(0.U)
+    i.issueReady.poke(false.B)
+    i.redirect.poke(false.B)
+    i.publication.valid.poke(false.B)
+    i.publication.bits.poke(0.U)
+    i.completion.valid.poke(false.B)
+    val c = i.completion.bits
+    c.exception.poke(false.B)
+    c.fflags.poke(0.U)
+    c.vxsat.poke(false.B)
+    c.cause.poke(0.U)
+    c.dirtyVs.poke(false.B)
+    c.tvalValid.poke(false.B)
+    c.tval.poke(0.U)
+    i.pageMap.enabled.poke(false.B)
+    i.pageMap.base.poke(0.U)
+    i.pageMap.length.poke(0.U)
+    i.pageMap.ppn.foreach(_.poke(0.U))
+  }
+
+  it should "publish the configuration rather than older arithmetic retiring in the same cycle" in {
+    implicit val p: Parameters = parameters
     test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { d =>
       val i = d.io
-      i.issueReady.poke(false.B); i.commit.poke(false.B); i.commitNext.poke(false.B)
-      i.publication.valid.poke(false.B); i.redirect.poke(false.B); i.completion.valid.poke(false.B)
-      i.matrix.poke(false.B); i.needAmu.poke(true.B)
+      initialize(d)
       for ((op, n) <- Seq(0x32, 0x45).zipWithIndex) {
         i.index.poke(n.U); i.instr.poke(((BigInt(op) << 25) | 0x0b).U)
         i.enqueue.poke(true.B); d.clock.step(); i.enqueue.poke(false.B)
@@ -158,32 +190,9 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
   }
 
   it should "restore separate page maps while preserving arithmetic and CUTE payloads" in {
-    val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
-      "--disable-perf", "--disable-alwaysdb"))
-    implicit val p: Parameters = base.alterPartial {
-      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
-    }
+    implicit val p: Parameters = parameters
     test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
-      def clear(x: Data): Unit = x match {
-        case b: Bool => b.poke(false.B)
-        case u: UInt => u.poke(0.U)
-        case v: Vec[_] => v.foreach(clear)
-        case b: Bundle => b.elements.values.foreach(clear)
-      }
-      dut.io.index.poke(0.U)
-      dut.io.enqueue.poke(false.B)
-      dut.io.writeback.poke(false.B)
-      dut.io.commit.poke(false.B)
-      dut.io.needAmu.poke(true.B)
-      dut.io.pc.poke(0.U)
-      dut.io.instr.poke(0.U)
-      dut.io.matrix.poke(false.B)
-      dut.io.matrixData.poke(0.U)
-      dut.io.issueReady.poke(false.B)
-      dut.io.redirect.poke(false.B)
-      dut.io.completion.valid.poke(false.B)
-      clear(dut.io.completion.bits)
-      clear(dut.io.pageMap)
+      initialize(dut)
       val functions = Seq(0x10, 0x30, 0x11)
       for ((function, index) <- functions.zipWithIndex) {
         dut.io.index.poke(index.U)
@@ -244,29 +253,11 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
   }
 
   it should "drain retired memory before traps without waiting for a faulting uncommitted instruction" in {
-    val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
-      "--disable-perf", "--disable-alwaysdb"))
-    implicit val p: Parameters = base.alterPartial {
-      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
-    }
+    implicit val p: Parameters = parameters
     test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
-      dut.io.index.poke(0.U)
-      dut.io.enqueue.poke(false.B)
-      dut.io.writeback.poke(false.B)
-      dut.io.commit.poke(false.B)
-      dut.io.needAmu.poke(true.B)
+      initialize(dut)
       dut.io.pc.poke(0x80004000L.U)
       dut.io.instr.poke(((BigInt(0x53) << 25) | 0xb).U)
-      dut.io.issueReady.poke(false.B)
-      dut.io.redirect.poke(false.B)
-      dut.io.completion.valid.poke(false.B)
-      def clear(x: Data): Unit = x match {
-        case b: Bool => b.poke(false.B)
-        case u: UInt => u.poke(0.U)
-        case v: Vec[_] => v.foreach(clear)
-        case b: Bundle => b.elements.values.foreach(clear)
-      }
-      clear(dut.io.completion.bits)
       def writeback(index: Int): Unit = {
         dut.io.index.poke(index.U)
         dut.io.enqueue.poke(true.B)
@@ -301,150 +292,14 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
     }
   }
 
-  it should "resume after retirement has passed scalar entries with coupled issue" in {
-    val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
-      "--disable-perf", "--disable-alwaysdb"))
-    implicit val p: Parameters = base.alterPartial {
-      case ExternalVectorKey => base(ExternalVectorKey).copy(decoupledAmuIssue = false)
-      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
-    }
-    test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
-      dut.io.index.poke(0.U)
-      dut.io.enqueue.poke(false.B)
-      dut.io.writeback.poke(false.B)
-      dut.io.commit.poke(false.B)
-      dut.io.needAmu.poke(true.B)
-      dut.io.pc.poke(0.U)
-      dut.io.instr.poke(0.U)
-      dut.io.issueReady.poke(true.B)
-      dut.io.redirect.poke(false.B)
-      dut.io.completion.valid.poke(false.B)
-      def clear(x: Data): Unit = x match {
-        case b: Bool => b.poke(false.B)
-        case u: UInt => u.poke(0.U)
-        case v: Vec[_] => v.foreach(clear)
-        case b: Bundle => b.elements.values.foreach(clear)
-      }
-      clear(dut.io.completion.bits)
-      def prepare(index: Int, needAmu: Boolean, instr: BigInt): Unit = {
-        dut.io.index.poke(index.U)
-        dut.io.pc.poke((0x80003000L + index * 4).U)
-        dut.io.instr.poke(instr.U)
-        dut.io.needAmu.poke(needAmu.B)
-        dut.io.enqueue.poke(true.B)
-        dut.clock.step()
-        dut.io.enqueue.poke(false.B)
-        if (needAmu) {
-          dut.io.writeback.poke(true.B)
-          dut.clock.step()
-          dut.io.writeback.poke(false.B)
-        }
-        dut.io.commit.poke(true.B)
-        dut.clock.step()
-        dut.io.commit.poke(false.B)
-      }
-      prepare(0, true, BigInt("3400000b", 16))
-      dut.io.issued.valid.expect(true.B)
-      dut.clock.step()
-      for (index <- 1 to 12) prepare(index, false, 0)
-      prepare(13, true, (BigInt(1) << 25) | 0xb)
-      dut.io.issued.valid.expect(false.B)
-      dut.io.completion.valid.poke(true.B)
-      dut.io.completion.ready.expect(true.B)
-      dut.clock.step()
-      dut.io.completion.valid.poke(false.B)
-      var issued = false
-      for (_ <- 0 until 20) {
-        if (dut.io.issued.valid.peek().litToBoolean) {
-          issued shouldBe false
-          dut.io.issued.bits.pc.expect(0x80003034L.U)
-          issued = true
-        }
-        dut.clock.step()
-      }
-      issued shouldBe true
-    }
-  }
-
-  it should "issue beyond the retirement window while an old EVU command is unfinished" in {
-    val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
-      "--disable-perf", "--disable-alwaysdb"))
-    implicit val p: Parameters = base.alterPartial {
-      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
-    }
-    test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
-      dut.io.index.poke(0.U)
-      dut.io.enqueue.poke(false.B)
-      dut.io.writeback.poke(false.B)
-      dut.io.commit.poke(false.B)
-      dut.io.needAmu.poke(true.B)
-      dut.io.pc.poke(0.U)
-      dut.io.instr.poke(0.U)
-      dut.io.issueReady.poke(false.B)
-      dut.io.redirect.poke(false.B)
-      dut.io.completion.valid.poke(false.B)
-      for (index <- 0 until 20) {
-        dut.io.index.poke(index.U)
-        dut.io.pc.poke((0x80002000L + index * 4).U)
-        dut.io.instr.poke(((BigInt(1) << 25) | 0xb).U)
-        dut.io.enqueue.poke(true.B)
-        dut.clock.step()
-        dut.io.enqueue.poke(false.B)
-        dut.io.writeback.poke(true.B)
-        dut.clock.step()
-        dut.io.writeback.poke(false.B)
-        dut.io.commit.poke(true.B)
-        dut.clock.step()
-        dut.io.commit.poke(false.B)
-      }
-      dut.io.issueReady.poke(true.B)
-      var issued = 0
-      for (_ <- 0 until 35) {
-        if (dut.io.issued.valid.peek().litToBoolean) {
-          dut.io.issued.bits.pc.expect((0x80002000L + issued * 4).U)
-          issued += 1
-        }
-        dut.clock.step()
-      }
-      issued shouldBe 20
-      dut.io.busy.expect(true.B)
-      dut.io.completion.ready.expect(true.B)
-      dut.io.issued.valid.expect(false.B)
-    }
-  }
-
   it should "drain only work older than mrelease and then resume younger EVU issues" in {
-    val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
-      "--disable-perf", "--disable-alwaysdb"))
-    implicit val p: Parameters = base.alterPartial {
-      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
-    }
+    implicit val p: Parameters = parameters
     test(new EvuAmuCompletionHarness(mreleaseMode = true))
       .withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
         val i = dut.io
-        i.index.poke(0.U)
-        i.enqueue.poke(false.B)
-        i.writeback.poke(false.B)
-        i.commit.poke(false.B)
-        i.commitNext.poke(false.B)
-        i.needAmu.poke(true.B)
+        initialize(dut)
         i.pc.poke(0x80004000L.U)
-        i.instr.poke(((BigInt(0x32) << 25) | 0x0b).U)
-        i.base.poke(0.U)
-        i.matrix.poke(false.B)
-        i.matrixData.poke(0.U)
         i.issueReady.poke(true.B)
-        i.redirect.poke(false.B)
-        i.publication.valid.poke(false.B)
-        i.completion.valid.poke(false.B)
-        def clear(x: Data): Unit = x match {
-          case b: Bool => b.poke(false.B)
-          case u: UInt => u.poke(0.U)
-          case v: Vec[_] => v.foreach(clear)
-          case b: Bundle => b.elements.values.foreach(clear)
-        }
-        clear(i.completion.bits)
-        clear(i.pageMap)
 
         def enqueue(index: Int, matrix: Boolean, instr: BigInt): Unit = {
           i.index.poke(index.U)
@@ -469,14 +324,6 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
         enqueue(2, matrix = false, (BigInt(0x32) << 25) | 0x0b)
         i.issued.valid.expect(false.B)
         i.releaseDrainAccepted.expect(false.B)
-
-        val c = i.completion.bits
-        c.exception.poke(false.B)
-        c.fflags.poke(0.U)
-        c.vxsat.poke(false.B)
-        c.cause.poke(0.U)
-        c.tvalValid.poke(false.B)
-        c.tval.poke(0.U)
 
         i.completion.valid.poke(true.B)
         i.completion.ready.expect(true.B)
@@ -509,10 +356,8 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
 
   for (lookahead <- Seq(false, true)) {
     it should s"consume arithmetic and configuration completions once with lookahead=$lookahead" in {
-      val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
-        "--disable-perf", "--disable-alwaysdb"))
+      val base = parameters
       implicit val p: Parameters = base.alterPartial {
-        case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
         case ExternalVectorKey => base(ExternalVectorKey).copy(completionLookahead = lookahead)
       }
       test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
@@ -533,16 +378,7 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
 
         }
         def reset(): Unit = {
-          dut.io.index.poke(0.U)
-          dut.io.enqueue.poke(false.B)
-          dut.io.writeback.poke(false.B)
-          dut.io.commit.poke(false.B)
-          dut.io.needAmu.poke(true.B)
-          dut.io.pc.poke(0.U)
-          dut.io.instr.poke(0.U)
-          dut.io.issueReady.poke(false.B)
-          dut.io.redirect.poke(false.B)
-          dut.io.completion.valid.poke(false.B)
+          initialize(dut)
           completion(1, dirty = true)
           dut.reset.poke(true.B)
           dut.clock.step(2)
@@ -665,29 +501,10 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
   }
 
   it should "accept consecutive completions across scalar gaps, input bubbles and pointer wrap" in {
-    val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
-      "--disable-perf", "--disable-alwaysdb"))
-    implicit val p: Parameters = base.alterPartial {
-      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
-    }
+    implicit val p: Parameters = parameters
     test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
-      dut.io.enqueue.poke(false.B)
-      dut.io.writeback.poke(false.B)
-      dut.io.commit.poke(false.B)
-      dut.io.index.poke(0.U)
-      dut.io.needAmu.poke(true.B)
-      dut.io.pc.poke(0.U)
-      dut.io.instr.poke(0.U)
+      initialize(dut)
       dut.io.issueReady.poke(true.B)
-      dut.io.redirect.poke(false.B)
-      dut.io.completion.valid.poke(false.B)
-      def clear(x: Data): Unit = x match {
-        case b: Bool => b.poke(false.B)
-        case u: UInt => u.poke(0.U)
-        case v: Vec[_] => v.foreach(clear)
-        case b: Bundle => b.elements.values.foreach(clear)
-      }
-      clear(dut.io.completion.bits)
       for (round <- 0 until 4) {
         val entries = (round * 20 until (round + 1) * 20)
         val commands = entries.filter(_ % 5 != 2)

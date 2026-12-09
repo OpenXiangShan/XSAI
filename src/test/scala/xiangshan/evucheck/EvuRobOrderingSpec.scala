@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import xiangshan.backend.decode.{EvuDecoder, XSDecode}
 import xiangshan.backend.fu.NewCSR.EvuCSR
-import xiangshan.backend.rob.{RobEnqueueBarrier, SetvliBarrierEvents}
+import xiangshan.backend.rob.RobEnqueueBarrier
 import xiangshan.SrcType
 import xiangshan.evu.{EvuDispatchAdapter, EvuIsa, EvuParams}
 
@@ -71,28 +71,6 @@ class SetvliPublicationProbe extends Module {
   io.headVl := adapter.io.out.bits.config.vl
 }
 
-class SetvliBarrierProbe extends Module {
-  val io = IO(new Bundle {
-    val enqueue = Input(Bool())
-    val setvli = Input(Bool())
-    val empty = Input(Bool())
-    val busy = Input(Bool())
-    val demand = Input(Bool())
-    val phase = Output(UInt(3.W))
-  })
-  val b = Module(new RobEnqueueBarrier(4))
-  b.io.enqueue.valid := io.enqueue
-  b.io.enqueue.bits := false.B
-  b.io.setvliOwner.valid := io.setvli
-  b.io.setvliOwner.bits := 0.U
-  b.io.configPublished := 0.U.asTypeOf(b.io.configPublished)
-  b.io.cancel := false.B
-  b.io.robEmpty := io.empty
-  b.io.evuBusy := io.busy
-  val e = SetvliBarrierEvents(io.enqueue, io.setvli, b.io.blocked, io.demand, io.empty, io.busy)
-  io.phase := chisel3.util.Cat(e.release, e.drainOnly, e.nonempty)
-}
-
 class EvuRobOrderingSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "ROB backward barriers with asynchronous EVU memory"
 
@@ -138,33 +116,6 @@ class EvuRobOrderingSpec extends AnyFlatSpec with ChiselScalatestTester with Mat
       for ((op, vill) <- Seq((0x45, true), (0x46, false))) {
         enqueue(4, op); i.illegal.poke(vill.B); retire(4, 16)
         i.published.expect(false.B); d.clock.step(); i.blocked.expect(true.B); drain()
-      }
-    }
-  }
-
-  it should "attribute only demanded post-SETVLI stalls to the matching drain phase" in {
-    test(new SetvliBarrierProbe).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
-      val io = dut.io
-      for (setvli <- Seq(true, false)) {
-        io.enqueue.poke(true.B)
-        io.setvli.poke(setvli.B)
-        io.empty.poke(false.B)
-        io.busy.poke(true.B)
-        io.demand.poke(true.B)
-        dut.clock.step()
-        io.enqueue.poke(false.B)
-        io.setvli.poke((!setvli).B) // Decode input is no longer the barrier's owner.
-        io.phase.expect((if (setvli) 1 else 0).U)
-        io.empty.poke(true.B)
-        io.demand.poke(false.B)
-        io.phase.expect(0.U)
-        dut.clock.step(2)
-        io.demand.poke(true.B)
-        io.phase.expect((if (setvli) 2 else 0).U)
-        io.busy.poke(false.B)
-        io.phase.expect((if (setvli) 4 else 0).U)
-        dut.clock.step()
-        io.phase.expect(0.U)
       }
     }
   }

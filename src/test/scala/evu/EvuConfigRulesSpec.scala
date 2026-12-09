@@ -71,4 +71,16 @@ class EvuConfigRulesSpec extends AnyFlatSpec with ChiselScalatestTester with Mat
     ((cap >> 29) & 1) shouldBe BigInt(1)
     for (bit <- 31 to 34) ((cap >> bit) & 1) shouldBe BigInt(1)
   }
+
+  it should "advertise matrix formats and packed multiplication only in the corresponding profiles" in {
+    val base = EvuParams(enable = true)
+    val matrix = base.copy(matrixOperandFormats = true)
+    val packed = matrix.copy(packedE4M3Product = true)
+    for ((p, matrixEnabled, packedEnabled) <- Seq(
+      (base, false, false), (matrix, true, false), (packed, true, true))) {
+      val caps = EvuCSRs.capabilityValue(p)
+      caps.testBit(36) shouldBe matrixEnabled
+      caps.testBit(37) shouldBe packedEnabled
+    }
+  }
 }
