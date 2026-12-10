@@ -1662,6 +1662,35 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val dt_isRVC = Mem(RobSize, Bool())
     val dt_pcTransType = Option.when(env.EnableDifftest)(Mem(RobSize, new AddrTransType))
     val dt_exuDebug = Reg(Vec(RobSize, new DebugBundle))
+    // For vsetvl with rd != x0, DecodeUnitComp swaps uop0 (vlWen) and uop1 (rfWen, ldest=rd,
+    // blockBackward=true). ROB only latches firstUop into robEntries, so track the single
+    // in-flight uop1 GPR destination here for DiffInstrCommit without changing core ROB RTL.
+    val dt_vsetRdValid = RegInit(false.B)
+    val dt_vsetRdRobIdx = Reg(new RobPtr)
+    val dt_vsetRdLdest = Reg(UInt(5.W))
+    val dt_vsetRdPdest = Reg(UInt(PhyRegIdxWidth.W))
+    val dt_vsetRdEnqVec = VecInit(io.enq.req.map(req =>
+      req.valid && io.enq.canAccept && !io.redirect.valid &&
+      !req.bits.firstUop && req.bits.isVset && req.bits.rfWen && req.bits.ldest =/= 0.U
+    ))
+    val dt_vsetRdEnqFire = dt_vsetRdEnqVec.asUInt.orR
+    val dt_vsetRdEnqUop = Mux1H(dt_vsetRdEnqVec, io.enq.req.map(_.bits))
+    val dt_vsetRdCommitted = io.commits.isCommit && VecInit((0 until CommitWidth).map(i =>
+      io.commits.commitValid(i) && (deqPtrVec(i) === dt_vsetRdRobIdx)
+    )).asUInt.orR
+    val dt_vsetRdFlushed = dt_vsetRdValid && dt_vsetRdRobIdx.needFlush(io.redirect)
+    val dt_vsetRdClear = isEmpty || dt_vsetRdFlushed || dt_vsetRdCommitted
+    assert(PopCount(dt_vsetRdEnqVec) <= 1.U, "At most one vsetvl rd uop can enqueue per cycle")
+    assert(!(dt_vsetRdValid && !dt_vsetRdClear && dt_vsetRdEnqFire), "At most one vsetvl rd uop can reside in ROB")
+    when(dt_vsetRdClear) {
+      dt_vsetRdValid := false.B
+    }
+    when(dt_vsetRdEnqFire) {
+      dt_vsetRdValid := true.B
+      dt_vsetRdRobIdx := dt_vsetRdEnqUop.robIdx
+      dt_vsetRdLdest := dt_vsetRdEnqUop.ldest(4, 0)
+      dt_vsetRdPdest := dt_vsetRdEnqUop.pdest
+    }
     for (i <- 0 until RenameWidth) {
       when(canEnqueue(i)) {
         dt_eliminatedMove(allocatePtrVec(i).value) := io.enq.req(i).bits.eliminatedMove
@@ -1685,6 +1714,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       val isRVC = dt_isRVC(ptr)
       val instr = uop.instr.asTypeOf(new XSInstBitFields)
       val isVLoad = instr.isVecLoad
+      val isVsetRd = dt_vsetRdValid && (deqPtrVec(i) === dt_vsetRdRobIdx)
 
       val diffMaxPhyRegs = Seq(MaxPhyRegs, 2 * (V0PhyRegs + VfPhyRegs)).max // For width of wpdest and otherwpdest
       val difftest = DifftestModule(new DiffInstrCommit(diffMaxPhyRegs), delay = 3, dontCare = true)
@@ -1694,12 +1724,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       difftest.valid := io.commits.commitValid(i) && io.commits.isCommit
       difftest.skip := dt_skip
       difftest.isRVC := isRVC
-      difftest.rfwen := io.commits.commitValid(i) && commitInfo.rfWen && commitInfo.debug_ldest.get =/= 0.U
+      difftest.rfwen := io.commits.commitValid(i) && ((commitInfo.rfWen && commitInfo.debug_ldest.get =/= 0.U) || isVsetRd)
       difftest.fpwen := io.commits.commitValid(i) && uop.fpWen
       difftest.vecwen := io.commits.commitValid(i) && uop.vecWen
       difftest.v0wen := io.commits.commitValid(i) && (uop.v0Wen || isVLoad && instr.VD === 0.U)
-      difftest.wpdest := commitInfo.debug_pdest.get
-      difftest.wdest := Mux(isVLoad, instr.VD, commitInfo.debug_ldest.get)
+      difftest.wpdest := Mux(isVsetRd, dt_vsetRdPdest, commitInfo.debug_pdest.get)
+      difftest.wdest := Mux(isVsetRd, dt_vsetRdLdest, Mux(isVLoad, instr.VD, commitInfo.debug_ldest.get))
       // When merge v0Rat and vecRat, the index of vecRats should starts from V0PhyRegs
       // Split each 128-bit vector reg into two 64-bit regs (lo, hi), so convert index to (2*index, 2*index+1)
       difftest.otherwpdest := debug_VecOtherPdest(ptr).zipWithIndex.flatMap { case (pdest, idx) =>
