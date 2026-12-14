@@ -457,7 +457,11 @@ class Dispatcher[T <: Data](private val gen: T, n: Int, acceptCond: T => Seq[Boo
     out.bits := io.in.bits
   }
 
-  io.in.ready := Cat(io.out.map(_.ready)).andR
+  // Only the selected FU participates in this transaction. ANDing every ready
+  // can let that FU consume an instruction while the issue queue retries it.
+  io.in.ready := Mux1H(acceptVec, io.out.map(_.ready))
+  assert(io.in.fire === VecInit(io.out.map(_.fire)).asUInt.orR,
+    "EXU dispatcher input and selected FU must accept the same transaction")
 }
 
 class MemExeUnitIO (implicit p: Parameters) extends XSBundle {
