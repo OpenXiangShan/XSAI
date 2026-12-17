@@ -143,7 +143,10 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   s0_kill := s0_out.uop.robIdx.needFlush(io.redirect)
 
   // query DTLB
-  io.tlb.req.valid                   := s0_valid
+  val s0_isScale = MldstOpType.isScale(s0_uop.fuOpType)
+  val s0_nonWholeMls = !MldstOpType.isWholeReg(s0_uop.fuOpType)
+  val s0_emptyScale = s0_isScale && s0_nonWholeMls && (s0_mtile0 === 0.U || s0_mtile1 === 0.U)
+  io.tlb.req.valid                   := s0_valid && !s0_emptyScale
   io.tlb.req.bits.cmd                := Mux(s0_ld_flow, TlbCmd.read, TlbCmd.write)
   io.tlb.req.bits.vaddr              := s0_vaddr
   io.tlb.req.bits.fullva             := s0_vaddr // TODO: check me!
@@ -192,7 +195,14 @@ class MlsUnit(implicit p: Parameters) extends XSModule
     s0_mtile1        := src.mtile1
   }
 
+  private val scaleRowBytes = MatrixExtension.scaleRowBytes(TRLEN / 8)
+
   def fromIntIssueSource(src: MemExuInput) = {
+    val op = src.uop.fuOpType
+    val wholeStride = MuxCase((TRLEN / 8).U, Seq(
+      MldstOpType.isScale(op)   -> scaleRowBytes.U,
+      MldstOpType.isMatrixC(op) -> (ARLEN / 8).U
+    ))
     s0_vaddr         := src.src(0)
     s0_uop           := src.uop
     s0_try_l2l       := false.B
@@ -201,8 +211,7 @@ class MlsUnit(implicit p: Parameters) extends XSModule
     s0_isFirstIssue  := true.B
     s0_ld_rep        := false.B
     s0_sched_idx     := 0.U
-    s0_stride        := Mux(MldstOpType.isWholeReg(src.uop.fuOpType),
-      Mux(MldstOpType.isMatrixC(src.uop.fuOpType), (ARLEN / 8).U, (TRLEN / 8).U), src.src(1))
+    s0_stride        := Mux(MldstOpType.isWholeReg(op), wholeStride, src.src(1))
     s0_mtile0        := src.src(2)
     s0_mtile1        := src.src(3)
   }
@@ -228,7 +237,6 @@ class MlsUnit(implicit p: Parameters) extends XSModule
     MldstOpType.isMatrixA(s0_uop.fuOpType)  -> (s0_mtile0 > ROWNUM.U),
     MldstOpType.isMatrixB(s0_uop.fuOpType)  -> false.B,
     MldstOpType.isMatrixC(s0_uop.fuOpType)  -> (s0_mtile0 > ROWNUM.U),
-    MldstOpType.isWholeReg(s0_uop.fuOpType) -> false.B,
   ))
   val s0_mcfgEntry = s0_uop.mcfgReadView.get.entry
   val s0_mcfgTypeCode = s0_mcfgEntry.typeCode
@@ -245,20 +253,21 @@ class MlsUnit(implicit p: Parameters) extends XSModule
     (s0_mcfgWidth === MSew.e16) -> (coreParams.TRLEN / 16).U,
     (s0_mcfgWidth === MSew.e32) -> (coreParams.TRLEN / 32).U,
   ))
-  val s0_nonWholeMls = !MldstOpType.isWholeReg(s0_uop.fuOpType)
   val illegal_mtilen = Mux1H(Seq(
     MldstOpType.isMatrixA(s0_uop.fuOpType) -> false.B,
     MldstOpType.isMatrixB(s0_uop.fuOpType) -> (s0_mtile1 > ROWNUM.U),
     MldstOpType.isMatrixC(s0_uop.fuOpType) -> (s0_mtile1 > s0_arlenElems),
-    MldstOpType.isWholeReg(s0_uop.fuOpType) -> false.B,
   ))
   val illegal_mtilek = Mux1H(Seq(
     MldstOpType.isMatrixA(s0_uop.fuOpType) -> (s0_mtile1 > s0_trlenElems),
     MldstOpType.isMatrixB(s0_uop.fuOpType) -> (s0_mtile0 > s0_trlenElems),
     MldstOpType.isMatrixC(s0_uop.fuOpType) -> false.B,
-    MldstOpType.isWholeReg(s0_uop.fuOpType) -> false.B,
   ))
 
+  val scaledElement = McfgHelpers.supportsScale(s0_mcfgTypeCode, MatrixExtension)
+  val illegalScaledAcc = s0_nonWholeMls && MldstOpType.isMatrixC(s0_uop.fuOpType) && scaledElement
+  val illegalScaleFormat = s0_nonWholeMls && (!s0_mcfgEntry.supported || !scaledElement)
+  val illegalScale = s0_isScale && (!MatrixExtension.enableScalingFactor.B || illegalScaleFormat)
   s0_out               := DontCare
   s0_out.vaddr         := s0_vaddr
   s0_out.uop           := s0_uop
@@ -268,7 +277,7 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   s0_out.stride        := s0_stride
   s0_out.mtile0        := s0_mtile0
   s0_out.mtile1        := s0_mtile1
-  s0_out.uop.exceptionVec(illegalInstr)        := illegal_regidx ||
+  s0_out.uop.exceptionVec(illegalInstr)        := illegal_regidx || illegalScale || illegalScaledAcc ||
     (s0_nonWholeMls && (illegal_mtilem || illegal_mtilen || illegal_mtilek))
   s0_out.uop.exceptionVec(loadAddrMisaligned)  := !s0_addr_aligned && s0_ld_flow
   s0_out.uop.exceptionVec(storeAddrMisaligned) := !s0_addr_aligned && !s0_ld_flow
@@ -315,7 +324,8 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   val s1_ld_exception     = ExceptionNO.selectByFu(s1_out.uop.exceptionVec, LduCfg).asUInt.orR   // af & pf exception were modified below.
   val s1_st_exception     = ExceptionNO.selectByFu(s1_out.uop.exceptionVec, StaCfg).asUInt.orR   // af & pf exception were modified below.
   val s1_exception        = (s1_ld_flow && s1_ld_exception) || (!s1_ld_flow && s1_st_exception)
-  val s1_tlb_miss         = io.tlb.resp.bits.miss
+  val s1_emptyScale       = RegEnable(s0_emptyScale, s0_fire)
+  val s1_tlb_miss         = !s1_emptyScale && io.tlb.resp.bits.miss
   val s1_tlb_memidx       = io.tlb.resp.bits.memidx
 
   // mmio cbo decoder
@@ -353,21 +363,23 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   // TODO: store trigger
   // val storeTrigger = Module(new MemTrigger(MemType.STORE))
 
-  when (s1_ld_flow) {
-    when (!s1_late_kill) {
-      // current ori test will cause the case of ldest == 0, below will be modifeid in the future.
-      // af & pf exception were modified
-      s1_out.uop.exceptionVec(loadPageFault)       := io.tlb.resp.bits.excp(0).pf.ld
-      s1_out.uop.exceptionVec(loadGuestPageFault)  := io.tlb.resp.bits.excp(0).gpf.ld
-      s1_out.uop.exceptionVec(loadAccessFault)     := io.tlb.resp.bits.excp(0).af.ld
+  when (!s1_emptyScale) {
+    when (s1_ld_flow) {
+      when (!s1_late_kill) {
+        // current ori test will cause the case of ldest == 0, below will be modifeid in the future.
+        // af & pf exception were modified
+        s1_out.uop.exceptionVec(loadPageFault)       := io.tlb.resp.bits.excp(0).pf.ld
+        s1_out.uop.exceptionVec(loadGuestPageFault)  := io.tlb.resp.bits.excp(0).gpf.ld
+        s1_out.uop.exceptionVec(loadAccessFault)     := io.tlb.resp.bits.excp(0).af.ld
+      } .otherwise {
+        s1_out.uop.exceptionVec(loadAddrMisaligned)  := false.B
+        s1_out.uop.exceptionVec(loadAccessFault)     := s1_late_kill
+      }
     } .otherwise {
-      s1_out.uop.exceptionVec(loadAddrMisaligned)  := false.B
-      s1_out.uop.exceptionVec(loadAccessFault)     := s1_late_kill
+      s1_out.uop.exceptionVec(storePageFault)        := io.tlb.resp.bits.excp(0).pf.st
+      s1_out.uop.exceptionVec(storeGuestPageFault)   := io.tlb.resp.bits.excp(0).gpf.st
+      s1_out.uop.exceptionVec(storeAccessFault)      := io.tlb.resp.bits.excp(0).af.st
     }
-  } .otherwise {
-    s1_out.uop.exceptionVec(storePageFault)        := io.tlb.resp.bits.excp(0).pf.st
-    s1_out.uop.exceptionVec(storeGuestPageFault)   := io.tlb.resp.bits.excp(0).gpf.st
-    s1_out.uop.exceptionVec(storeAccessFault)      := io.tlb.resp.bits.excp(0).af.st
   }
 
   // TODO: load trigger
@@ -414,7 +426,8 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   }
   s2_in := RegEnable(s1_out, s1_fire)
 
-  val s2_pmp = WireInit(io.pmp)
+  val s2_emptyScale = RegEnable(s1_emptyScale, s1_fire)
+  val s2_pmp = Mux(s2_emptyScale, 0.U.asTypeOf(io.pmp), io.pmp)
   val s2_ld_flow  = RegEnable(s1_ld_flow, s1_fire)
 
   // exception that may cause load addr to be invalid / illegal
@@ -559,25 +572,28 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   amuCtrl.ls := MldstOpType.isStore(s3_in.uop.fuOpType)
   amuCtrl.ms := s3_in.uop.imm(2, 0)
   val s3_wholeReg = MldstOpType.isWholeReg(s3_in.uop.fuOpType)
-  val s3_wholeAcc = s3_wholeReg && MldstOpType.isMatrixC(s3_in.uop.fuOpType)
-  val s3_wholeB = s3_wholeReg && MldstOpType.isMatrixB(s3_in.uop.fuOpType)
-  amuCtrl.widths    := Mux(s3_wholeReg, Mux(s3_wholeAcc, MSew.e32, MSew.e8), s3_mcfgWidth)
   amuCtrl.baseAddr  := s3_in.paddr
   amuCtrl.stride    := s3_in.stride
   amuCtrl.transpose := MldstOpType.isTransposed(s3_in.uop.fuOpType)
   amuCtrl.isacc     := MldstOpType.isMatrixC(s3_in.uop.fuOpType)
   amuCtrl.isA       := MldstOpType.isMatrixA(s3_in.uop.fuOpType)
   amuCtrl.isB       := MldstOpType.isMatrixB(s3_in.uop.fuOpType)
-  when (s3_wholeReg) {
-    amuCtrl.row     := Mux(s3_wholeB, (TRLEN / 8).U, ROWNUM.U)
-    when (s3_wholeAcc) { // for acc registers
-      amuCtrl.column := (ARLEN / 32).U
-    } .otherwise { // for tile registers
-      amuCtrl.column := Mux(s3_wholeB, ROWNUM.U, (TRLEN / 8).U)
-    }
-  } .otherwise {
-    amuCtrl.row     := s3_in.mtile0
-    amuCtrl.column  := s3_in.mtile1
+  when (MldstOpType.isScale(s3_in.uop.fuOpType)) {
+    // Both scale operands use (rows, K groups), including B.
+    val k = Mux(amuCtrl.isB, s3_in.mtile0, s3_in.mtile1)
+    val rows = Mux(amuCtrl.isB, s3_in.mtile1, s3_in.mtile0)
+    val groups = Mux(s3_mcfgTypeCode === McfgHelpers.Nvfp4.typeCode.U, (k +& 15.U) >> 4, (k +& 31.U) >> 5)
+    amuCtrl.widths := MSew.scale
+    amuCtrl.row    := Mux(s3_wholeReg, ROWNUM.U, rows)
+    amuCtrl.column := Mux(s3_wholeReg, scaleRowBytes.U, groups)
+  }.elsewhen (s3_wholeReg) {
+    amuCtrl.widths := Mux(amuCtrl.isacc, MSew.e32, MSew.e8)
+    amuCtrl.row    := Mux(amuCtrl.isB, (TRLEN / 8).U, ROWNUM.U)
+    amuCtrl.column := Mux(amuCtrl.isacc, (ARLEN / 32).U, Mux(amuCtrl.isB, ROWNUM.U, (TRLEN / 8).U))
+  }.otherwise {
+    amuCtrl.widths := s3_mcfgWidth
+    amuCtrl.row    := s3_in.mtile0
+    amuCtrl.column := s3_in.mtile1
   }
 
   // Int flow, if hit, will be writebacked at s3

@@ -53,6 +53,7 @@ class Mma(cfg: FuConfig)(implicit p: Parameters) extends PipedFuncUnit(cfg) {
 
   val output = Wire(new AmuMmaIO)
   dontTouch(output)
+  output.blockScaled := McfgHelpers.supportsScale(aTypeCode, MatrixExtension)
   output.ms1    := in.data.imm(5, 3)
   output.ms2    := in.data.imm(8, 6)
   output.md     := in.data.imm(2, 0)

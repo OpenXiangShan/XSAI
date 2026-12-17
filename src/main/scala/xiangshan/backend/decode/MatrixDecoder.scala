@@ -91,18 +91,19 @@ object MatrixDecoder extends DecodeConstants {
     // Store transposed right matrix, B
     MSBT -> MLS(MldstOpType.msbt),
 
+    MLASCALE  -> MLS(MldstOpType.mlascale),
+    MLASCALET -> MLS(MldstOpType.mlascalet),
+    MLBSCALE  -> MLS(MldstOpType.mlbscale),
+    MLBSCALET -> MLS(MldstOpType.mlbscalet),
+    MSASCALE  -> MLS(MldstOpType.msascale),
+    MSASCALET -> MLS(MldstOpType.msascalet),
+    MSBSCALE  -> MLS(MldstOpType.msbscale),
+    MSBSCALET -> MLS(MldstOpType.msbscalet),
+
     MLC -> MLS(MldstOpType.mlc),
     MLCT -> MLS(MldstOpType.mlct),
     MSC -> MLS(MldstOpType.msc),
     MSCT -> MLS(MldstOpType.msct),
-
-    // Load/store whole tile matrix, always kept regardless of precision config.
-    MLA_WHOLE -> MLS(MldstOpType.mlaWhole),
-    MLB_WHOLE -> MLS(MldstOpType.mlbWhole),
-    MLC_WHOLE -> MLS(MldstOpType.mlcWhole),
-    MSA_WHOLE -> MLS(MldstOpType.msaWhole),
-    MSB_WHOLE -> MLS(MldstOpType.msbWhole),
-    MSC_WHOLE -> MLS(MldstOpType.mscWhole),
   )
 
   private val mmul: Array[(BitPat, XSDecodeBase)] = Array(
