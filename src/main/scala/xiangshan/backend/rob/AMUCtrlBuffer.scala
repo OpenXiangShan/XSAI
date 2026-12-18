@@ -1,6 +1,7 @@
 package xiangshan.backend.rob
 
 import chisel3._
+import chisel3.experimental.BundleLiterals._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility._
@@ -60,12 +61,11 @@ class AmuCtrlEntry(implicit p: Parameters) extends XSBundle {
   def amuReqValid = valid && needAMU && writebacked && committed && !canDeq
 
   def checkSanity(name: String) = {
-    // Check valid sequence: canDeq -> committed -> writebacked -> valid
-    assert(!canDeq || committed, s"$name: committed must be valid when canDeq is valid")
-    assert(!committed || (!needAMU || writebacked), s"$name: writebacked must be valid when committed is valid") 
-    assert(!committed || valid, s"$name: valid must be valid when committed is valid")
-    assert(!needAMU || valid, s"$name: valid must be valid when needAMU is valid")
-    assert(!writebacked || valid, s"$name: valid must be valid when writebacked is valid")
+    assert(!canDeq || valid, s"$name: an invalid entry cannot dequeue")
+    when (valid) {
+      assert(!canDeq || committed, s"$name: committed must be valid when canDeq is valid")
+      assert(!committed || !needAMU || writebacked, s"$name: a committed AMU entry must have written back")
+    }
   }
 }
 
@@ -126,7 +126,8 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     }
   }
 
-  val amuCtrlEntries = RegInit(VecInit.fill(RobSize)(AmuCtrlEntry.zero))
+  // Enqueue initializes the remaining flags. Dequeue scans canDeq even for empty slots.
+  val amuCtrlEntries = RegInit(VecInit.fill(RobSize)((new AmuCtrlEntry).Lit(_.valid -> false.B, _.canDeq -> false.B)))
   // A slot exposes its payload only after writeback for the current entry.
   val amuCtrlPayloads = Reg(Vec(RobSize, new AmuCtrlIO))
 
