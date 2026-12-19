@@ -226,7 +226,8 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
       ) || io.redirect.all)
 
     when (needFlush) {
-      amuCtrlEntries(i) := AmuCtrlEntry.zero
+      amuCtrlEntries(i).valid := false.B
+      amuCtrlEntries(i).canDeq := false.B
     }
   }
 
@@ -292,7 +293,8 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   deqPtr := deqPtr + deqCount
   for (i <- 0 until CommitWidth) {
     when(deqEntries(i).canDeq && i.U < deqCount) {
-      deqEntries(i) := AmuCtrlEntry.zero
+      deqEntries(i).valid := false.B
+      deqEntries(i).canDeq := false.B
     }
   }
 
