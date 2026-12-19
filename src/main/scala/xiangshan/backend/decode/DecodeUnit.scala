@@ -1277,23 +1277,17 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
     decodedInst.lsrc(4) := Mtilek_IDX.U
   }.elsewhen (isMls) {
     decodedInst.srcType(0) := SrcType.xp
-    when (MldstOpType.isWholeReg(decodedInst.fuOpType)) {
-      decodedInst.srcType(1) := SrcType.no
-      decodedInst.srcType(2) := SrcType.no
-      decodedInst.srcType(3) := SrcType.no
-    }.otherwise {
-      decodedInst.srcType(1) := SrcType.xp
-      decodedInst.srcType(2) := SrcType.mx
-      decodedInst.srcType(3) := SrcType.mx
-    }
+    decodedInst.srcType(1) := SrcType.xp
+    decodedInst.srcType(2) := SrcType.mx
+    decodedInst.srcType(3) := SrcType.mx
     decodedInst.srcType(4) := SrcType.no
     decodedInst.lsrc(2) := Mux1H(
-      decodedInst.fuOpType(6, 3),
-      Seq(Mtilem_IDX.U, Mtilek_IDX.U, Mtilem_IDX.U, 0.U)
+      decodedInst.fuOpType(5, 3),
+      Seq(Mtilem_IDX.U, Mtilek_IDX.U, Mtilem_IDX.U)
     )
     decodedInst.lsrc(3) := Mux1H(
-      decodedInst.fuOpType(6, 3),
-      Seq(Mtilek_IDX.U, Mtilen_IDX.U, Mtilen_IDX.U, 0.U)
+      decodedInst.fuOpType(5, 3),
+      Seq(Mtilek_IDX.U, Mtilen_IDX.U, Mtilen_IDX.U)
     )
     decodedInst.mcfgReadView.foreach { view =>
       val mlsMcfgSel = inst.RD(2, 0)
@@ -1344,6 +1338,8 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
   ))
 
   io.deq.decodedInst.fuOpType := MuxCase(decodedInst.fuOpType, Seq(
+    isMls -> MldstOpType.withWholeReg(decodedInst.fuOpType,
+      MldstOpType.isUntransposed(decodedInst.fuOpType) && inst.RS2 === 0.U),
     isCsrrVl    -> VSETOpType.csrrvl,
     isCsrrVlenb -> ALUOpType.add,
     isCsrrMtilem -> MSetOpType.csrrmtilem,

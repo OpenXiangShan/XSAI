@@ -385,7 +385,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
                                          Mux(s0_sel_src.prf_wr, TlbCmd.write, TlbCmd.read),
                                          TlbCmd.read
                                        )
-  io.tlb.req.bits.isPrefetch         := s0_sel_src.prf
+  io.tlb.req.bits.fromHwPrefetch     := s0_hw_prf_select
   io.tlb.req.bits.vaddr              := s0_tlb_vaddr
   io.tlb.req.bits.fullva             := s0_tlb_fullva
   io.tlb.req.bits.checkfullva        := s0_src_select_vec(vec_iss_idx) || s0_src_select_vec(int_iss_idx)
@@ -958,7 +958,12 @@ class LoadUnit(implicit p: Parameters) extends XSModule
     s1_out.uop.debugInfo.tlbRespTime := GTimer()
   }
 
-  io.tlb.req_kill   := s1_kill || s1_dly_err
+  // Software prefetches never replay to complete getGpa after a cached GPF hit
+  // Kill their TLB-side request when fastMiss is false: successful hits need no walk,
+  // and GPF hits must not start getGpa; true TLB misses keep walking
+  // Avoid the late s1_tlb_miss signal on the req_kill feedback path
+  val s1_sw_prf_gpa_kill = s1_sw_prf && !s1_tlb_fast_miss
+  io.tlb.req_kill   := s1_kill || s1_dly_err || s1_sw_prf_gpa_kill
   io.tlb.req.bits.pmp_addr := s1_in.paddr
   io.tlb.resp.ready := true.B
 
@@ -1016,7 +1021,9 @@ class LoadUnit(implicit p: Parameters) extends XSModule
 
   s1_out                   := s1_in
   s1_out.vaddr             := s1_vaddr
-  s1_out.fullva            := Mux(s1_in.isFrmMisAlignBuf, s1_in.vaddr, io.tlb.resp.bits.fullva)
+  s1_out.fullva            := Mux(s1_in.isFastReplay,
+    RegEnable(io.fast_rep_in.bits.fullva, s0_sel_src.fast_rep),
+    Mux(s1_in.isFrmMisAlignBuf, PointerMasking.clearTag16(s1_in.vaddr, io.tlb.resp.bits.pmTag16 && !s1_in.tlbNoQuery), io.tlb.resp.bits.fullva))
   s1_out.vaNeedExt         := io.tlb.resp.bits.excp(0).vaNeedExt
   s1_out.isHyper           := io.tlb.resp.bits.excp(0).isHyper
   s1_out.paddr             := s1_paddr_dup_lsu
@@ -1624,7 +1631,10 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   io.lsq.ldin.bits.data_wen_dup := s3_ld_valid_dup.asBools
   io.lsq.ldin.bits.replacementUpdated := io.dcache.resp.bits.replacementUpdated
   io.lsq.ldin.bits.missDbUpdated := GatedValidRegNext(s2_fire && s2_in.hasROBEntry && !s2_in.tlbMiss && !s2_in.missDbUpdated)
-  io.lsq.ldin.bits.updateAddrValid := !s3_mis_align && (!s3_frm_mabuf || s3_in.isFinalSplit) &&
+  // A final misalign split that needs replay has not read its data yet: the misalign buffer re-sends it, so the load
+  // must not complete in the virtual load queue. Completing it moves ldWbPtr past the load, which frees younger loads'
+  // RAR entries before the retried split reads its data and queries the RAR (the LSQ replay cause is zeroed for splits).
+  io.lsq.ldin.bits.updateAddrValid := !s3_mis_align && (!s3_frm_mabuf || s3_in.isFinalSplit && !s3_in.rep_info.need_rep) &&
     (!s3_in.nc || s3_nc_with_data) || s3_exception
   io.lsq.ldin.bits.hasException := false.B
 
@@ -1726,7 +1736,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   // feedback slow
   val s3_late_writeback_error = s3_safe_writeback && s3_vecActive && !s3_in.isPrefetch &&
     s3_uses_dcache && !s3_mis_align && (s3_hw_err || io.dcache.resp.bits.tl_error_delayed.asUInt.orR)
-  s3_fast_rep := RegNext(s2_fast_rep) && !s3_late_writeback_error
+  s3_fast_rep := RegNext(s2_fast_rep && !s2_real_exception) && !s3_late_writeback_error
 
   val s3_fb_no_waiting = !s3_in.isLoadReplay &&
                         (!(s3_fast_rep && !s3_fast_rep_canceled)) &&
