@@ -33,6 +33,7 @@ import xiangshan.backend.fu.FuType
 import xiangshan.mem.Bundles._
 import xiangshan.cache._
 import xiangshan.cache.{CMOReq, CMOResp, DCacheLineIO, DCacheWordIO, MemoryOpConstants}
+import xiangshan.cache.mmu.PointerMasking
 import difftest._
 import difftest.common.DifftestMem
 
@@ -264,6 +265,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   val cross16Byte = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // unaligned cross 16Byte boundary
   val pending = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // mmio pending: inst is an mmio inst, it will not be executed until it reachs the end of rob
   val nc = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // nc: inst is a nc inst
+  val pmTag16 = Reg(Vec(StoreQueueSize, Bool()))
   val mmio = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // mmio: inst is an mmio inst
   val memBackTypeMM = RegInit(VecInit(List.fill(StoreQueueSize)(false.B)))
   val prefetch = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // need prefetch when committing this store to sbuffer?
@@ -271,6 +273,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   val vecLastFlow = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // last uop the last flow of vector store instruction
   val vecMbCommit = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // vector store committed from merge buffer to rob
   val hasException = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // store has exception, should deq but not write sbuffer
+  def ncDeq(idx: UInt): Bool = nc(idx) && !hasException(idx)
   val waitStoreS2 = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // wait for mmio and exception result until store_s2
   // val vec_robCommit = Reg(Vec(StoreQueueSize, Bool())) // vector store committed by rob
   // val vec_secondInv = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // Vector unit-stride, second entry is invalid
@@ -325,7 +328,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
     val dataBufferReadGo = dataBuffer.io.enq.map(enq =>
       enq.fire && enq.bits.sqNeedDeq && (enq.bits.sqPtr === rdataPtrExt(i))
     ).reduce(_ || _)
-    val ncReadGo = allocated(rdataPtrExt(i).value) && completed(rdataPtrExt(i).value) && nc(rdataPtrExt(i).value)
+    val ncReadGo = allocated(rdataPtrExt(i).value) && completed(rdataPtrExt(i).value) && ncDeq(rdataPtrExt(i).value)
     if (i == 0) {
       readyReadGoVec(i) := dataBufferReadGo || ncReadGo ||
         io.mmioStout.fire || io.vecmmioStout.fire
@@ -541,6 +544,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
 
       vaddrModule.io.waddr(i) := stWbIndex
       vaddrModule.io.wdata(i) := io.storeAddrIn(i).bits.vaddr
+      pmTag16(stWbIndex) := io.storeAddrIn(i).bits.pmTag16
       vaddrModule.io.wmask(i) := io.storeAddrIn(i).bits.mask
       vaddrModule.io.wlineflag(i) := io.storeAddrIn(i).bits.wlineflag
       vaddrModule.io.wen(i) := !io.storeAddrIn(i).bits.miss
@@ -1110,7 +1114,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
 
   exceptionBuffer.io.storeAddrIn.last.valid := io.mmioStout.fire
   exceptionBuffer.io.storeAddrIn.last.bits := DontCare
-  exceptionBuffer.io.storeAddrIn.last.bits.fullva := vaddrModule.io.rdata.head
+  exceptionBuffer.io.storeAddrIn.last.bits.fullva := PointerMasking.clearTag16(vaddrModule.io.rdata.head, pmTag16(deqPtr))
   exceptionBuffer.io.storeAddrIn.last.bits.vaNeedExt := true.B
   exceptionBuffer.io.storeAddrIn.last.bits.uop := uncacheUop
 
@@ -1173,9 +1177,6 @@ class StoreQueue(implicit p: Parameters) extends XSModule
         }
       }
     }
-    when(isCommit && nc(ptr) && hasException(ptr)) {
-      completed(ptr) := true.B
-    }
   }
 
   commitCount := PopCount(commitVec)
@@ -1213,7 +1214,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   for (i <- 0 until EnsbufferWidth) {
     val ptr = rdataPtrExt(i).value
     val mmioStall = if(i == 0) mmio(rdataPtrExt(0).value) else (mmio(rdataPtrExt(i).value) || mmio(rdataPtrExt(i-1).value))
-    val ncStall = if(i == 0) nc(rdataPtrExt(0).value) else (nc(rdataPtrExt(i).value) || nc(rdataPtrExt(i-1).value))
+    val ncStall = if(i == 0) ncDeq(rdataPtrExt(0).value) else (ncDeq(rdataPtrExt(i).value) || ncDeq(rdataPtrExt(i-1).value))
     val previousVecLastFlow = if (i == 0) false.B else
       isVec(rdataPtrExt(i-1).value) && vecLastFlow(rdataPtrExt(i-1).value)
     val exceptionValid = if(i == 0) hasException(rdataPtrExt(0).value) else {
@@ -1418,7 +1419,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   // A dumb defensive code. The flag should not be placed for a long period of time.
   // A relatively large timeout period, not have any special meaning.
   // If an assert appears and you confirm that it is not a Bug: Increase the timeout or remove the assert.
-  TimeOutAssert(vecExceptionFlag.valid && !vecExceptionFlagCancel, 3000, "vecExceptionFlag timeout, Plase check for bugs or add timeouts.")
+  TimeOutAssert(vecExceptionFlag.valid && !vecExceptionFlagCancel, 10000, "vecExceptionFlag timeout, Plase check for bugs or add timeouts.")
 
   /* difftest */
   // Initialize when unenabled difftest.

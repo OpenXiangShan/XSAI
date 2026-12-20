@@ -303,6 +303,10 @@ class AtomicsUnit(implicit p: Parameters) extends XSModule
         (pmp.ld || exception_pa_mmio_nc) && isLr
       exceptionVec(storeAccessFault) := exceptionVec(storeAccessFault) || pmp.st ||
         (pmp.ld || exception_pa_mmio_nc) && !isLr
+
+      // if used atomic access mmio region, should report *accessFault first.
+      exceptionVec(loadAddrMisaligned)  := exceptionVec(loadAddrMisaligned) && !exception_pa_mmio_nc
+      exceptionVec(storeAddrMisaligned) := exceptionVec(storeAddrMisaligned) && !exception_pa_mmio_nc
     }
   }
 
@@ -428,6 +432,7 @@ class AtomicsUnit(implicit p: Parameters) extends XSModule
     stdCnt := 0.U
     pdest1Valid := false.B
     pdest2Valid := false.B
+    exceptionVec := 0.U.asTypeOf(ExceptionVec())
   }
 
   /**
@@ -460,6 +465,7 @@ class AtomicsUnit(implicit p: Parameters) extends XSModule
   io.dtlb.req.bits.checkfullva := true.B
   io.dtlb.resp.ready      := true.B
   io.dtlb.req.bits.cmd    := Mux(isLr, TlbCmd.atom_read, TlbCmd.atom_write)
+  io.dtlb.req.bits.fromHwPrefetch := false.B
   io.dtlb.req.bits.debug.pc := uop.pc
   io.dtlb.req.bits.debug.robIdx := uop.robIdx
   io.dtlb.req.bits.debug.isFirstIssue := false.B

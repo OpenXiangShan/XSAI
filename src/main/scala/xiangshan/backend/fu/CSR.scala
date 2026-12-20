@@ -31,6 +31,7 @@ import xiangshan.cache._
 import xiangshan.backend.Bundles.{ExceptionInfo, TrapInstInfo}
 import xiangshan.backend.fu.NewCSR.CSREvents.TargetPCBundle
 import xiangshan.backend.fu.NewCSR.CSRNamedConstant.ContextStatus
+import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
 import xiangshan.backend.rob.RobPtr
 import utils.MathUtils.{BigIntGenMask, BigIntNot}
 import xiangshan.backend.trace._
@@ -115,7 +116,7 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   // to ROB
   val isXRet = Output(Bool())
   val trapTarget = Output(new TargetPCBundle)
-  val interrupt = Output(Bool())
+  val interruptState = Output(new InterruptState)
   val wfi_event = Output(Bool())
   //trace
   val traceCSR = Output(new TraceCSR)
@@ -1153,6 +1154,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   tlbBundle.priv.vsum := vsstatusStruct.sum.asBool
   tlbBundle.priv.spvp := hstatusStruct.spvp
   tlbBundle.priv.virt  := Mux(mstatusStruct.mprv.asBool, mstatusStruct.mpv & (mstatusStruct.mpp =/= ModeM), virtMode)
+  tlbBundle.priv.fenceVirt := virtMode
   tlbBundle.priv.imode := privilegeMode
   tlbBundle.priv.dmode := Mux((debugMode && dcsr.asTypeOf(new DcsrStruct).mprven || !debugMode) && mstatusStruct.mprv.asBool, mstatusStruct.mpp, privilegeMode)
 
