@@ -461,6 +461,8 @@ jobs:
         run: cd ChiselIOPMP && git fetch origin refs/heads/master && git merge-base --is-ancestor HEAD FETCH_HEAD
       - name: Check CUTE
         run: cd CUTE && git fetch origin refs/heads/master && git merge-base --is-ancestor HEAD FETCH_HEAD
+      - name: Check EVU
+        run: cd EVU && git fetch origin refs/heads/master && git merge-base --is-ancestor HEAD FETCH_HEAD
       - name: Check XSAICache
         run: cd XSAICache && git fetch origin refs/heads/master && git merge-base --is-ancestor HEAD FETCH_HEAD
 

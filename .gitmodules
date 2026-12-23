@@ -25,6 +25,9 @@
 [submodule "CUTE"]
 	path = CUTE
 	url = https://github.com/OpenXiangShan/CUTE.git
+[submodule "EVU"]
+	path = EVU
+	url = https://github.com/mydu-00/EVU.git
 [submodule "XSAICache"]
 	path = XSAICache
 	url = https://github.com/OpenXiangShan/XSAICache

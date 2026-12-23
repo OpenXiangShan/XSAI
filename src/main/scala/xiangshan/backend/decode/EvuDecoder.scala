@@ -35,7 +35,7 @@ object EvuDecoder extends DecodeConstants {
     op(12), op(13), op(14), op(0x0f),
     op(0x11, scalarBase = true),
     config(registerType = false), config(registerType = true),
-    op(0x47, scalarBase = true),
+    op(0x47), // Gather indices come from vector vs1, not a scalar base.
     op(0x51),
     op(0x53, scalarBase = true),
     op(0x54), op(0x55), op(0x56), op(0x57), op(0x58), op(0x59),

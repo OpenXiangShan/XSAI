@@ -36,6 +36,8 @@ XSAI 在香山昆明湖 V2 控制核的基础上，扩展 AME 矩阵指令译码
 
 选择 `DefaultExternalVectorMatrixConfig` 可启用 EVU。EVU 使用独立的向量寄存器执行长向量指令，通过共享内存与 CUTE 交接张量。软件库、测试和应用放在 [nexus-am-ame](https://github.com/OurCompArchGroup/nexus-am-ame)。
 
+[EVU 子模块](EVU) 包含向量 RTL 和模块测试。执行 `make init` 后，用 `make -C EVU help` 查看编译和 RTL 导出入口。
+
 ### 高带宽 L2 缓存（HBL2）
 
 [XSAICache](https://github.com/OpenXiangShan/XSAICache) 子模块实现 XSAI 缓存子系统。HBL2 是面向矩阵负载的高带宽 L2 架构。
@@ -67,6 +69,7 @@ XSAI 在同一个 RISC-V CPU 编程模型中结合通用、向量和矩阵计算
 .
 ├── src                 # XSAI 顶层集成和香山处理器核改动
 ├── CUTE                # AMU 矩阵单元（子模块）
+├── EVU                 # 核外向量单元（子模块）
 ├── XSAICache           # XSAI 缓存子系统（子模块）
 ├── difftest            # 差分协同仿真基础设施（子模块）
 ├── ready-to-run        # 参考仿真镜像和二进制文件（子模块）

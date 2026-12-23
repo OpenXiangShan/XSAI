@@ -326,6 +326,11 @@ object xiangshan extends XiangShanModule with HasChisel with ScalafmtModule {
 
   override def millSourcePath = pwd
 
+  // Compile EVU with its XiangShan host types in the same module.
+  override def sources = T.sources {
+    super.sources() ++ Seq(PathRef(pwd / "EVU" / "src"))
+  }
+
   def rocketModule = rocketchip
 
   def difftestModule = difftest
@@ -430,6 +435,10 @@ object xiangshan extends XiangShanModule with HasChisel with ScalafmtModule {
     override def moduleDeps = super.moduleDeps ++ Seq(
       difftestModule.test
     )
+
+    override def sources = T.sources {
+      super.sources() ++ Seq(PathRef(pwd / "EVU" / "test"))
+    }
 
     override def forkArgs = forkArgsTask()
 

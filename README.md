@@ -36,6 +36,8 @@ The [CUTE](https://github.com/OpenXiangShan/CUTE) submodule implements the AI Ma
 
 Select `DefaultExternalVectorMatrixConfig` to execute long-vector instructions on the EVU. It has its own vector registers and exchanges tensors with CUTE through shared memory. The guest library, tests and applications live in [nexus-am-ame](https://github.com/OurCompArchGroup/nexus-am-ame).
 
+The [EVU submodule](EVU) contains the vector RTL and module tests. After `make init`, run `make -C EVU help` for build and RTL export targets.
+
 ### High-Bandwidth L2 Cache (HBL2)
 
 The [XSAICache](https://github.com/OpenXiangShan/XSAICache) submodule implements the XSAI cache subsystem. HBL2 is the high-bandwidth L2 architecture used by matrix workloads.
@@ -68,6 +70,7 @@ The key directories and repositories are:
 .
 |-- src                 # XSAI top-level integration and XiangShan core changes
 |-- CUTE                # AMU matrix unit (submodule)
+|-- EVU                 # external vector unit (submodule)
 |-- XSAICache           # XSAI cache subsystem (submodule)
 |-- difftest            # differential co-simulation infrastructure (submodule)
 |-- ready-to-run        # reference simulation images and binaries (submodule)

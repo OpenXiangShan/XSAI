@@ -73,6 +73,7 @@
       - any-glob-to-any-file:
           - .gitmodules
           - CUTE
+          - EVU
           - XSAICache
           - difftest
           - ready-to-run
