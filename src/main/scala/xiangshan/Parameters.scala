@@ -419,7 +419,7 @@ case class XSCoreParameters
   val RegCacheSize = IntRegCacheSize + MemRegCacheSize
   val RegCacheIdxWidth = log2Up(RegCacheSize)
 
-  val intSchdParams = {
+  lazy val intSchdParams = {
     implicit val schdType: SchedulerType = IntScheduler()
     SchdBlockParams(Seq(
       IssueBlockParams(Seq(
@@ -453,7 +453,7 @@ case class XSCoreParameters
     )
   }
 
-  val fpSchdParams = {
+  lazy val fpSchdParams = {
     implicit val schdType: SchedulerType = FpScheduler()
     SchdBlockParams(Seq(
       IssueBlockParams(Seq(
@@ -475,7 +475,7 @@ case class XSCoreParameters
     )
   }
 
-  val vfSchdParams = {
+  lazy val vfSchdParams = {
     implicit val schdType: SchedulerType = VfScheduler()
     val vfex1FuConfigs = Seq(VfaluCfg, VfcvtCfg) ++
       (if (HasVfexp2) Seq(Vfexp2Cfg) else Nil) ++
@@ -500,7 +500,7 @@ case class XSCoreParameters
     )
   }
 
-  val mfSchdParams = {
+  lazy val mfSchdParams = {
     implicit val schdType: SchedulerType = MfScheduler()
     if (HasMatrixExtension) {
       SchdBlockParams(Seq(
@@ -526,7 +526,7 @@ case class XSCoreParameters
     }
   }
 
-  val memSchdParams = {
+  lazy val memSchdParams = {
     implicit val schdType: SchedulerType = MemScheduler()
     val rfDataWidth = 64
 
@@ -593,7 +593,7 @@ case class XSCoreParameters
 
   def fakeIntPreg = FakeIntPregParams(intPreg.numEntries, intPreg.numRead, intPreg.numWrite)
 
-  val backendParams: BackendParams = backend.BackendParams(
+  lazy val backendParams: BackendParams = backend.BackendParams(
     Map(
       IntScheduler() -> intSchdParams,
       FpScheduler() -> fpSchdParams,

@@ -102,6 +102,10 @@ class PrintControl extends firrtl.options.Phase {
       case _: firrtl.stage.FirrtlCircuitAnnotation => true
       case _ => false
     }
+    if (enableList.isEmpty && disableList.isEmpty && !disableAll && !removeAssert) {
+      return circuitAnno +: otherAnnos
+    }
+
     val c = circuitAnno.circuit
 
     val top = c.main
