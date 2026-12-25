@@ -1,3 +1,9 @@
-src/main/scala/ @yu-yake2002
+/src/main/scala/ @yu-yake2002
+/src/main/scala/cutewrapper/ @ecall73
 
-XSAICache/ @Wonicon
+/CUTE @ecall73 @Wonicon
+/XSAICache @Ivyfeather
+/difftest @yu-yake2002
+
+/.github/workflows/ @yu-yake2002
+/.github/filters.yaml @yu-yake2002

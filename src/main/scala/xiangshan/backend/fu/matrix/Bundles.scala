@@ -17,9 +17,10 @@ object Bundles {
     def e16 : UInt = "b001".U(width.W)
     def e32 : UInt = "b010".U(width.W)
     def e64 : UInt = "b011".U(width.W)
+    def scale: UInt = "b100".U(width.W)
     def e4  : UInt = "b111".U(width.W)
 
-    def reserved = Seq(BitPat("b100"), BitPat("b101"), BitPat("b110"))
+    def reserved = Seq(BitPat("b101"), BitPat("b110"))
 
     def isReserved(sew: UInt) : Bool = {
       require(sew.getWidth >= 2 && sew.getWidth <= 3)
@@ -65,6 +66,7 @@ object Bundles {
   }
 
   class AmuMmaIO(implicit p: Parameters) extends XSBundle {
+    val blockScaled = Bool()
     // rounding mode (mfrm/mxrm)
     val rm       = UInt(3.W) // 52 : 50
     // dest matrix register index
@@ -80,7 +82,7 @@ object Bundles {
     val mtilen   = Mtilex()  // 27 : 19
     val mtilek   = Mtilex()  // 18 : 10
 
-    // the type of source matrices
+    // Block-scaled sources use AmuScaleType. For other sources:
     // - lower 2 bits stands for the element width:
     //   - 0: e8, 1: e16, 2: e32, 3: e4
     // - the highest bit determines the specific type:
@@ -126,9 +128,11 @@ object Bundles {
     // the number of columns of the matrix
     val column    = Mtilex()          // 11 : 3
     // the width of elements in the matrix, see also MSew
-    // 0: e8, 1: e16, 2: e32, 3: e64, 7: e4
+    // 0: e8, 1: e16, 2: e32, 3: e64, 4: scale, 7: e4
     // other values are reserved
     val widths    = MtypeMSew()       // 2 : 0
+
+    def isScale: Bool = widths === MSew.scale
   }
 
   object AmuLsuIO {

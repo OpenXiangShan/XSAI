@@ -237,20 +237,25 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   
   if (HasMatrixExtension) {
     val amuCtrl = backend.io.toAmu.get
-    io.amuCtrl.get <> amuCtrl
+    val mlsio = amuCtrl.bits.data.asTypeOf(new AmuLsuIO)
+    val emptyScale = !amuCtrl.bits.evu && amuCtrl.bits.isMls() && mlsio.isScale &&
+      (mlsio.row === 0.U || mlsio.column === 0.U)
+    io.amuCtrl.get.bits := amuCtrl.bits
+    io.amuCtrl.get.valid := amuCtrl.valid && !emptyScale
+    amuCtrl.ready := emptyScale || io.amuCtrl.get.ready
 
     // Emit one DiffTest control event per serialized AMU command.
     if (env.EnableDifftest) {
       val mmaio = amuCtrl.bits.data.asTypeOf(new AmuMmaIO)
-      val mlsio = amuCtrl.bits.data.asTypeOf(new AmuLsuIO)
       val mreleaseio = amuCtrl.bits.data.asTypeOf(new AmuReleaseIO2CUTE)
       val arithio = amuCtrl.bits.data.asTypeOf(new AmuArithIO)
       val difftestAmuCtrl = DifftestModule(new DiffAmuCtrlEvent, delay = 3, dontCare = true)
-      difftestAmuCtrl.valid  := amuCtrl.fire && !amuCtrl.bits.evu
+      difftestAmuCtrl.valid  := io.amuCtrl.get.fire && !amuCtrl.bits.evu
       difftestAmuCtrl.op     := amuCtrl.bits.op
       difftestAmuCtrl.pc     := amuCtrl.bits.pc.get
       difftestAmuCtrl.coreid := amuCtrl.bits.coreid.get
       difftestAmuCtrl.index  := 0.U
+      difftestAmuCtrl.block_scaled := amuCtrl.bits.isMma() && mmaio.blockScaled
       when (amuCtrl.bits.isMma()) {
         difftestAmuCtrl.rm       := mmaio.rm
         difftestAmuCtrl.md       := mmaio.md

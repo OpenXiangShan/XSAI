@@ -460,6 +460,7 @@ class VSegmentUnit (implicit p: Parameters) extends VLSUModule
   io.dtlb.req.bits.fullva             := tlbReqVaddr
   io.dtlb.req.bits.checkfullva        := true.B
   io.dtlb.req.bits.size               := instMicroOp.alignedType(2,0)
+  io.dtlb.req.bits.fromHwPrefetch     := false.B
   io.dtlb.req.bits.memidx.is_ld       := isVSegLoad
   io.dtlb.req.bits.memidx.is_st       := isVSegStore
   io.dtlb.req.bits.debug.robIdx       := instMicroOp.uop.robIdx
@@ -476,7 +477,12 @@ class VSegmentUnit (implicit p: Parameters) extends VLSUModule
   segmentTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.fromCsrTrigger.triggerCanRaiseBpExp
   segmentTrigger.io.fromCsrTrigger.debugMode            := io.fromCsrTrigger.debugMode
   segmentTrigger.io.memType                             := isVSegLoad
-  segmentTrigger.io.fromLoadStore.vaddr                 := Mux(isMisalignReg, misalignVaddr, latchVaddr)
+  val latchTriggerVa = RegInit(0.U(XLEN.W))
+  val tlbRespForTrigger = io.dtlb.resp.fire && state === s_wait_tlb_resp
+  when (tlbRespForTrigger) {
+    latchTriggerVa := io.dtlb.resp.bits.triggerVa
+  }
+  segmentTrigger.io.fromLoadStore.vaddr                 := Mux(tlbRespForTrigger, io.dtlb.resp.bits.triggerVa, latchTriggerVa)
   segmentTrigger.io.fromLoadStore.isVectorUnitStride    := false.B
   segmentTrigger.io.fromLoadStore.mask                  := 0.U
 
@@ -966,4 +972,3 @@ class VSegmentUnit (implicit p: Parameters) extends VLSUModule
   io.exceptionInfo.bits.vl            := instMicroOp.exceptionVl.bits
   io.exceptionInfo.valid              := (state === s_finish) && instMicroOp.uop.exceptionVec.asUInt.orR && !isEmpty(enqPtr, deqPtr)
 }
-

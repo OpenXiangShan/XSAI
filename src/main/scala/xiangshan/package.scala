@@ -500,22 +500,16 @@ package object xiangshan {
   object MldstOpType {
     def placeholder = "b0_00000_0_00".U
 
-    // bit encoding: ldst (1b) | async (1b) | matrix type (4b) | transposed (1b) | reserved-zero (2b)
-    // matrix type [3:0]
-    // 0 0 0 1 : output matrix, C
-    // 0 0 1 0 : left matrix, A
-    // 0 1 0 0 : right matrix, B
-    // 1 0 0 0 : whole tile/accum matrix without considering the size
+    // [8] store, [7] scale, [6] whole, [5:3] C/B/A, [2] transpose, [1:0] reserved
     def isLoad  (func: UInt) = func(8) === "b0".U
     def isStore (func: UInt) = func(8) === "b1".U
-    
-    // def isSync  (func: UInt) = func(7) === "b0".U
-    // def isAsync (func: UInt) = func(7) === "b1".U
-    
+    def isScale (func: UInt) = func(7)
+
     def isMatrixA  (func: UInt) = func(3) === "b1".U
     def isMatrixB  (func: UInt) = func(4) === "b1".U
     def isMatrixC  (func: UInt) = func(5) === "b1".U
     def isWholeReg (func: UInt) = func(6) === "b1".U
+    def withWholeReg(func: UInt, whole: Bool): UInt = Cat(func(8, 7), whole, func(5, 0))
 
     def isUntransposed (func: UInt) = func(2) === "b0".U
     def isTransposed   (func: UInt) = func(2) === "b1".U
@@ -527,9 +521,6 @@ package object xiangshan {
     def mlbt  = "b0_0_0010_1_00".U
     def mlc   = "b0_0_0100_0_00".U
     def mlct  = "b0_0_0100_1_00".U
-    def mlaWhole = "b0_0_1001_0_00".U
-    def mlbWhole = "b0_0_1010_0_00".U
-    def mlcWhole = "b0_0_1100_0_00".U
 
     def msa   = "b1_0_0001_0_00".U
     def msat  = "b1_0_0001_1_00".U
@@ -537,9 +528,15 @@ package object xiangshan {
     def msbt  = "b1_0_0010_1_00".U
     def msc   = "b1_0_0100_0_00".U
     def msct  = "b1_0_0100_1_00".U
-    def msaWhole = "b1_0_1001_0_00".U
-    def msbWhole = "b1_0_1010_0_00".U
-    def mscWhole = "b1_0_1100_0_00".U
+
+    def mlascale  = "b0_1_0001_0_00".U
+    def mlascalet = "b0_1_0001_1_00".U
+    def mlbscale  = "b0_1_0010_0_00".U
+    def mlbscalet = "b0_1_0010_1_00".U
+    def msascale  = "b1_1_0001_0_00".U
+    def msascalet = "b1_1_0001_1_00".U
+    def msbscale  = "b1_1_0010_0_00".U
+    def msbscalet = "b1_1_0010_1_00".U
   }
 
   object MmulOpType {

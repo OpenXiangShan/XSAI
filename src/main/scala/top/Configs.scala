@@ -565,7 +565,7 @@ class DefaultMatrixConfig(n: Int = 1) extends Config(
       )
     }.map(MatrixCuteConfig.withPrefetch)
     case MatAccKey => MatAcc.CUTE
-    case CuteProfileKey => CuteProfile.Default
+    case CuteProfileKey => CuteProfile.DefaultPrefetch
   })
 )
 
@@ -597,11 +597,10 @@ class PackedE4M3ExternalVectorMatrixConfig(n: Int = 1) extends Config(
     new DefaultMatrixConfig(n)
 )
 
-// Keep the prefetch-enabled experiment as a separate static configuration so
-// DefaultMatrixConfig remains the reproducible prefetch-off baseline.
-class DefaultMatrixPrefetchConfig(n: Int = 1) extends Config(
+// Disable matrix prefetching while retaining the other prefetchers.
+class DefaultMatrixNoPrefetchConfig(n: Int = 1) extends Config(
   new DefaultMatrixConfig(n).alter((_, _, _) => {
-    case CuteProfileKey => CuteProfile.DefaultPrefetch
+    case CuteProfileKey => CuteProfile.Default
   })
 )
 

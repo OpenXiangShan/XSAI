@@ -1,8 +1,8 @@
 package xiangshan.backend.rob
 
 import chisel3._
-import chisel3.util._
 import chisel3.experimental.BundleLiterals._
+import chisel3.util._
 import difftest._
 import org.chipsalliance.cde.config.Parameters
 import utility._
@@ -101,12 +101,11 @@ class AmuCtrlEntry(implicit p: Parameters) extends XSBundle {
   def amuReqValid = valid && needAMU && writebacked && committed && !canDeq && !evuAccepted
 
   def checkSanity(name: String) = {
-    // Check valid sequence: canDeq -> committed -> writebacked -> valid
-    assert(!canDeq || committed, s"$name: committed must be valid when canDeq is valid")
-    assert(!committed || (!needAMU || writebacked), s"$name: writebacked must be valid when committed is valid") 
-    assert(!committed || valid, s"$name: valid must be valid when committed is valid")
-    assert(!needAMU || valid, s"$name: valid must be valid when needAMU is valid")
-    assert(!writebacked || valid, s"$name: valid must be valid when writebacked is valid")
+    assert(!canDeq || valid, s"$name: an invalid entry cannot dequeue")
+    when (valid) {
+      assert(!canDeq || committed, s"$name: committed must be valid when canDeq is valid")
+      assert(!committed || !needAMU || writebacked, s"$name: a committed AMU entry must have written back")
+    }
   }
 }
 
@@ -191,7 +190,8 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     }
   }
 
-  val amuCtrlEntries = RegInit(VecInit.fill(RobSize)(AmuCtrlEntry.zero))
+  // Enqueue initializes the remaining flags. Dequeue scans canDeq even for empty slots.
+  val amuCtrlEntries = RegInit(VecInit.fill(RobSize)((new AmuCtrlEntry).Lit(_.valid -> false.B, _.canDeq -> false.B)))
   // The payload belongs to the current slot only after its writeback.
   val amuCtrlPayloads = Reg(Vec(RobSize, new AmuStoredCtrl))
   val amuCtrlWb = io.wb.filter(_.bits.amuCtrl.nonEmpty).toSeq
@@ -364,7 +364,8 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
       ) || io.redirect.all)
 
     when (needFlush) {
-      amuCtrlEntries(i) := AmuCtrlEntry.zero
+      amuCtrlEntries(i).valid := false.B
+      amuCtrlEntries(i).canDeq := false.B
     }
   }
 
@@ -628,9 +629,9 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   // Update deqPtr and invalidate entries
   deqPtr := nextDeqPtr
   for (i <- 0 until CommitWidth) {
-    val curr_deq_ptr = deqPtr + i.U
-    when(amuCtrlEntries(curr_deq_ptr.value).canDeq && i.U < deqCount) {
-      amuCtrlEntries(curr_deq_ptr.value) := AmuCtrlEntry.zero
+    when(deqEntries(i).canDeq && i.U < deqCount) {
+      deqEntries(i).valid := false.B
+      deqEntries(i).canDeq := false.B
     }
   }
 

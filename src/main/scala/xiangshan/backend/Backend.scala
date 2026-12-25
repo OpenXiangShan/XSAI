@@ -349,7 +349,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.toDispatch.vlWriteBackInfo.vlFromVfIsZero := vlFromVfIsZero
   ctrlBlock.io.toDispatch.vlWriteBackInfo.vlFromVfIsVlmax := vlFromVfIsVlmax
   ctrlBlock.io.csrCtrl <> intExuBlock.io.csrio.get.customCtrl
-  ctrlBlock.io.robio.csr.intrBitSet := intExuBlock.io.csrio.get.interrupt
+  ctrlBlock.io.robio.csr.interruptState := intExuBlock.io.csrio.get.interruptState
   ctrlBlock.io.robio.csr.trapTarget := intExuBlock.io.csrio.get.trapTarget
   ctrlBlock.io.robio.csr.isXRet := intExuBlock.io.csrio.get.isXRet
   ctrlBlock.io.robio.csr.wfiEvent := intExuBlock.io.csrio.get.wfi_event
@@ -791,7 +791,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   // ExeUnit delays the ROB trap before CSR samples the LSQ or preflight address.
   val robTrap = ctrlBlock.io.robio.exception
   val evuTrapSelected = p(ExternalVectorKey).enable.B && DelayN(
-    robTrap.valid && !robTrap.bits.isInterrupt && EvuIsa.isCustom(robTrap.bits.instr), ExeUnit.csrTrapDelay)
+    robTrap.valid && !robTrap.bits.isInterruptState.interruptVec.valid && EvuIsa.isCustom(robTrap.bits.instr),
+    ExeUnit.csrTrapDelay)
   csrio.memExceptionVAddr := Mux(evuTrapSelected, evuCheckedFault.vaddr, io.mem.exceptionAddr.vaddr)
   csrio.memExceptionGPAddr := Mux(evuTrapSelected, evuCheckedFault.gpaddr, io.mem.exceptionAddr.gpaddr)
   csrio.memExceptionIsForVSnonLeafPTE := Mux(evuTrapSelected,

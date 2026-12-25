@@ -2,7 +2,8 @@ package xiangshan.backend.decode
 
 import chisel3._
 import chisel3.util._
-import cute.MatrixIsaParams
+import cute.{FpeOp, MatrixIsaParams}
+import cute.Bundles.AmuScaleType
 import difftest.{DifftestModule, DiffMcfgState}
 import org.chipsalliance.cde.config.Parameters
 import freechips.rocketchip.tile.XLen
@@ -36,9 +37,9 @@ object McfgHelpers {
 
   case object Int32 extends McfgSemanticType(4, "int32", 32, McfgInt, WidthE32)
 
-  case object Nvfp4 extends McfgSemanticType(5, "nvfp4", 4, McfgFloat, fpPayload(isAlt = false, WidthE4))
+  case object Nvfp4 extends McfgSemanticType(5, "nvfp4", 4, McfgFloat, AmuScaleType.Nvfp4)
 
-  case object Mxfp4 extends McfgSemanticType(6, "mxfp4", 4, McfgFloat, fpPayload(isAlt = true, WidthE4))
+  case object Mxfp4 extends McfgSemanticType(6, "mxfp4", 4, McfgFloat, AmuScaleType.Mxfp4)
 
   case object Fp8E5M2 extends McfgSemanticType(7, "fp8e5m2", 8, McfgFloat, fpPayload(isAlt = false, WidthE8))
 
@@ -51,6 +52,27 @@ object McfgHelpers {
   case object Tf32 extends McfgSemanticType(11, "tf32", 32, McfgFloat, fpPayload(isAlt = true, WidthE32))
 
   case object Fp32 extends McfgSemanticType(12, "fp32", 32, McfgFloat, fpPayload(isAlt = false, WidthE32))
+
+  case object Mxint4 extends McfgSemanticType(13, "mxint4", 4, McfgInt, AmuScaleType.Mxint4)
+
+  case object Mxfp8E5M2 extends McfgSemanticType(14, "mxfp8e5m2", 8, McfgFloat, AmuScaleType.Mxfp8E5M2)
+
+  case object Mxfp8E4M3 extends McfgSemanticType(15, "mxfp8e4m3", 8, McfgFloat, AmuScaleType.Mxfp8E4M3)
+
+  private case class ScaleMmaFormat(
+    aType: McfgSemanticType,
+    bType: McfgSemanticType,
+    cType: McfgSemanticType,
+    op: FpeOp.Value
+  )
+
+  private val scaleMmaFormats = Seq(
+    ScaleMmaFormat(Nvfp4, Nvfp4, Fp32, FpeOp.Nvfp4F32),
+    ScaleMmaFormat(Mxfp4, Mxfp4, Fp32, FpeOp.Mxfp4F32),
+    ScaleMmaFormat(Mxint4, Mxint4, Fp32, FpeOp.Mxint4F32),
+    ScaleMmaFormat(Mxfp8E5M2, Mxfp8E5M2, Fp32, FpeOp.Mxfp8e5m2F32),
+    ScaleMmaFormat(Mxfp8E4M3, Mxfp8E4M3, Fp32, FpeOp.Mxfp8e4m3F32)
+  )
 
   case class McfgDecoded(typeCode: Int, tableSel: Int, semanticType: Option[McfgSemanticType]) {
     def legal: Boolean = semanticType.isDefined
@@ -79,7 +101,10 @@ object McfgHelpers {
     Fp16,
     Bf16,
     Tf32,
-    Fp32
+    Fp32,
+    Mxint4,
+    Mxfp8E5M2,
+    Mxfp8E4M3
   )
 
   private val semanticTypesByCode: Map[Int, McfgSemanticType] = semanticTypes.map(t => t.typeCode -> t).toMap
@@ -129,6 +154,15 @@ object McfgHelpers {
     ))
   }
 
+  def supportsScale(typeCode: UInt, matrixExtension: MatrixIsaParams): Bool = {
+    val enabledOps = matrixExtension.fpeConfig.enabledOps
+    val supported = scaleMmaFormats.collect { case format if enabledOps(format.op) =>
+      typeCode === format.aType.typeCode.U || typeCode === format.bType.typeCode.U
+    }
+
+    if (supported.nonEmpty) supported.reduce(_ || _) else false.B
+  }
+
   def isMmaTripleSupported(
     aType: McfgSemanticType,
     bType: McfgSemanticType,
@@ -144,9 +178,13 @@ object McfgHelpers {
     val supportsFp16Fp32 = matrixExtension.enableFp16Fp32 && aType == Fp16 && bType == Fp16 && cType == Fp32
     val supportsBf16Fp32 = matrixExtension.enableBf16Fp32 && aType == Bf16 && bType == Bf16 && cType == Fp32
     val supportsTf32Fp32 = matrixExtension.enableTf32Fp32 && aType == Tf32 && bType == Tf32 && cType == Fp32
+    val enabledOps = matrixExtension.fpeConfig.enabledOps
+    val supportsScale = scaleMmaFormats.exists { format =>
+      enabledOps(format.op) && aType == format.aType && bType == format.bType && cType == format.cType
+    }
 
     supportsInt8 || supportsInt4 || supportsFp8Fp16 || supportsFp8Bf16 || supportsFp8Fp32 ||
-      supportsFp16Fp16 || supportsFp16Fp32 || supportsBf16Fp32 || supportsTf32Fp32
+      supportsFp16Fp16 || supportsFp16Fp32 || supportsBf16Fp32 || supportsTf32Fp32 || supportsScale
   }
 
   def isMmaTripleSupportedRaw(aRaw: BigInt, bRaw: BigInt, cRaw: BigInt, matrixExtension: MatrixIsaParams): Boolean = {
@@ -163,6 +201,11 @@ object McfgHelpers {
     cTypeCode: UInt,
     matrixExtension: MatrixIsaParams
   ): Bool = {
+    val enabledOps = matrixExtension.fpeConfig.enabledOps
+    val scaleSupported = scaleMmaFormats.collect { case format if enabledOps(format.op) =>
+      aTypeCode === format.aType.typeCode.U && bTypeCode === format.bType.typeCode.U &&
+        cTypeCode === format.cType.typeCode.U
+    }
     val supported = Seq(
       Option.when(matrixExtension.enableInt8Int32)(isInt8Type(aTypeCode) && isInt8Type(bTypeCode) && cTypeCode === Int32.typeCode.U),
       Option.when(matrixExtension.enableInt4Int32)(isInt4Type(aTypeCode) && isInt4Type(bTypeCode) && cTypeCode === Int32.typeCode.U),
@@ -173,7 +216,7 @@ object McfgHelpers {
       Option.when(matrixExtension.enableFp16Fp32)(aTypeCode === Fp16.typeCode.U && bTypeCode === Fp16.typeCode.U && cTypeCode === Fp32.typeCode.U),
       Option.when(matrixExtension.enableBf16Fp32)(aTypeCode === Bf16.typeCode.U && bTypeCode === Bf16.typeCode.U && cTypeCode === Fp32.typeCode.U),
       Option.when(matrixExtension.enableTf32Fp32)(aTypeCode === Tf32.typeCode.U && bTypeCode === Tf32.typeCode.U && cTypeCode === Fp32.typeCode.U),
-    ).flatten
+    ).flatten ++ scaleSupported
 
     if (supported.nonEmpty) supported.reduce(_ || _) else false.B
   }
