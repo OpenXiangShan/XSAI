@@ -14,6 +14,13 @@ import xiangshan.backend.fu.matrix.Bundles.MSew
 object McfgHelpers {
   def entryCount: Int = 8
 
+  // scaleMmaFormats constructs Fp32 before semanticTypes is initialized.
+  // Keep the AMU width codes constant during construction of either table.
+  private final val WidthE8 = 0
+  private final val WidthE16 = 1
+  private final val WidthE32 = 2
+  private final val WidthE4 = 3
+
   sealed trait McfgTypeFamily
 
   case object McfgInt extends McfgTypeFamily
@@ -82,11 +89,6 @@ object McfgHelpers {
     def isInteger: Boolean = semanticType.exists(_.family == McfgInt)
     def amuPayload: Option[Int] = semanticType.map(_.amuPayload)
   }
-
-  private val WidthE8 = 0
-  private val WidthE16 = 1
-  private val WidthE32 = 2
-  private val WidthE4 = 3
 
   val semanticTypes: Seq[McfgSemanticType] = Seq(
     Int4,
