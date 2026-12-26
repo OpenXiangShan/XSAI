@@ -329,6 +329,12 @@ zhujiang-axi-test-rtl:
 zhujiang-sideband-test-rtl:
 	mill -i $(MILL_BUILD_ARGS) xiangshan.test.runMain top.ZhuJiangSidebandTestMain "$(abspath $(BUILD_DIR))/zhujiang-sideband-test"
 
+# Use jemalloc for RTL generation when available. Pass JEMALLOC= to opt out.
+JEMALLOC := $(shell ldconfig -p 2>/dev/null | awk '/libjemalloc\.so\.2 / {print $$NF; exit}')
+ifneq ($(JEMALLOC),)
+$(TOP_V) $(SIM_TOP_V): private export LD_PRELOAD := $(JEMALLOC)$(if $(LD_PRELOAD),:$(LD_PRELOAD))
+endif
+
 $(TOP_V): $(SCALA_FILE)
 	mkdir -p $(@D)
 	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) xiangshan.runMain $(FPGATOP)   \
