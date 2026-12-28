@@ -1,4 +1,5 @@
 core:
+  - "**"
   - "!.github/ISSUE_TEMPLATE/**"
   - "!.github/CODEOWNERS"
   - "!.github/filters.yaml"
@@ -11,6 +12,48 @@ core:
   - "!.github/workflows/perf-v3.yml"
   - "!.github/workflows/format.yml"
   - "!.gitignore"
+  - "!src/test/**"
+  - "!Dockerfile"
+  - "!.dockerignore"
+  - "!scripts/Makefile.docker"
+  - "!scripts/Makefile.pdb"
+  - "!scripts/pdb-run.py"
+  - "!scripts/xspdb/**"
   - "!**/*.md"
   - "!LICENSE"
   - "!images/**"
+
+test_sources:
+  - "src/test/**"
+
+# Test-module sources used by make sim-verilog.
+sim_verilog: &sim_verilog
+  - "src/test/scala/top/SimTop.scala"
+  - "src/test/scala/top/SimMMIO.scala"
+
+release_image:
+  - "Dockerfile"
+  - ".dockerignore"
+  - ".mill-version"
+  - "scripts/Makefile.docker"
+
+xspdb:
+  - *sim_verilog
+  - ".mill-version"
+  - "Makefile"
+  - "Makefile.test"
+  - "build.sc"
+  - "scripts/Makefile.pdb"
+  - "scripts/pdb-run.py"
+  - "scripts/xiangshan.py"
+  - "scripts/xspdb/**"
+  - "src/main/**"
+  - "CUTE"
+  - "ChiselAIA"
+  - "ChiselIOPMP"
+  - "XSAICache"
+  - "difftest"
+  - "fudian"
+  - "rocket-chip"
+  - "utility"
+  - "yunsuan"

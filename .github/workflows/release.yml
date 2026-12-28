@@ -7,7 +7,26 @@ on:
     branches: [ master ]
 
 jobs:
+  changes:
+    name: Release Change Detection
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release_image: ${{ steps.filter.outputs.release_image }}
+      xspdb: ${{ steps.filter.outputs.xspdb }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: .github/filters.yaml
+
   build-xsdev-image:
+    needs: changes
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.release_image == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -46,6 +65,8 @@ jobs:
           labels: ${{ steps.metadata.outputs.labels }}
 
   build-xspdb:
+    needs: changes
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.xspdb == 'true' }}
     runs-on: [self-hosted, xspdb]
     steps:
       - uses: actions/checkout@v7
@@ -87,3 +108,40 @@ jobs:
           name: ${{ env.FILE_NAME }}
           path: build/xspdb/${{ env.FILE_NAME }}
           retention-days: 14
+
+  release-gate:
+    name: Release Gate
+    runs-on: ubuntu-latest
+    needs:
+      - changes
+      - build-xsdev-image
+      - build-xspdb
+    if: ${{ always() }}
+    steps:
+      - name: Check selected release validations
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          IMAGE_CHANGED: ${{ needs.changes.outputs.release_image }}
+          XSPDB_CHANGED: ${{ needs.changes.outputs.xspdb }}
+          IMAGE_RESULT: ${{ needs['build-xsdev-image'].result }}
+          XSPDB_RESULT: ${{ needs['build-xspdb'].result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          require_success() {
+            local label="$1"
+            local result="$2"
+            if [[ "$result" != success ]]; then
+              echo "$label finished with status: $result"
+              exit 1
+            fi
+          }
+
+          require_success "Release change detection" "$CHANGES_RESULT"
+          if [[ "$EVENT_NAME" != pull_request || "$IMAGE_CHANGED" == true ]]; then
+            require_success "XSAI development image build" "$IMAGE_RESULT"
+          fi
+          if [[ "$EVENT_NAME" != pull_request || "$XSPDB_CHANGED" == true ]]; then
+            require_success "XSPdb build and smoke test" "$XSPDB_RESULT"
+          fi
