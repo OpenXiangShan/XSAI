@@ -27,7 +27,7 @@ object XSAIPldmTrace {
     def start(): Unit = {}
   }
 
-  private val adapters: Seq[Adapter] = Seq(LifetimeAdapter)
+  private val adapters: Seq[Adapter] = Seq(VectorAdapter, LifetimeAdapter)
 
   def init(envInFPGA: Boolean): Unit = {
     sys.env.get("PLDM_TRACE_TABLES").map(_.trim).filter(_.nonEmpty).foreach { names =>
@@ -47,6 +47,36 @@ object XSAIPldmTrace {
   }
 
   def start(): Unit = adapters.foreach(_.start())
+
+  private object VectorAdapter extends Adapter {
+    private val events = Set("VecDispatch", "VecReady", "VecPipe")
+    override def expand(tables: Set[String]): Set[String] = {
+      val selected = if (tables.contains("VecExecTrace")) (tables - "VecExecTrace") ++ events else tables
+      if (selected.exists(events)) selected + "LifeTimeCommitTrace" else selected
+    }
+  }
+
+  /** Use fetch SN plus uop, ROB generation and destination. Split uops can reuse uopIdx. */
+  def vector(table: String, site: String, seq: InstSeqNum, rob: UInt, dest: UInt,
+             valid: Bool, detail: UInt = 0.U, sources: Seq[UInt] = Nil): Unit = {
+    val event = Wire(new Bundle {
+      val sn = UInt(56.W)
+      val uop = UInt(8.W)
+      val robTag = UInt(10.W)
+      val pdest = UInt(10.W)
+      val info = UInt((if (table == "VecPipe") 12 else detail.getWidth).W)
+      val src = sources.headOption.map(first => Vec(sources.size, UInt(first.getWidth.W)))
+    })
+    require(rob.getWidth <= 10 && dest.getWidth <= 10 && detail.getWidth <= event.info.getWidth)
+    event.sn := seq.seqNum
+    event.uop := seq.uopIdx
+    event.robTag := rob
+    event.pdest := dest
+    event.info := detail
+    event.src.foreach(_ := VecInit(sources))
+    PldmTrace.record(table, site, event, valid && seq.seqNum.orR && !Module.reset.asBool,
+      LifetimeAdapter.cpuTime, stampBits = 32)
+  }
 
   /** Adapts TaggedTrace (PerfCCT) lifecycle hooks into synthesizable PldmTrace streams. */
   private object LifetimeAdapter extends TaggedTrace.Backend with Adapter {
@@ -84,7 +114,7 @@ object XSAIPldmTrace {
       }
     }
 
-    private def cpuTime: UInt = BoringUtils.bore(cpuClock.get)
+    def cpuTime: UInt = BoringUtils.bore(cpuClock.get)
 
     override def createInstMetaAtFetch(
       order_id: UInt, pc: UInt, code: UInt, en: Bool, clock: Clock, reset: Reset

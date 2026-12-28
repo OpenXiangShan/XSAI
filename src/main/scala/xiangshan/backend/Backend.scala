@@ -834,6 +834,11 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
     sink.bits.debug := source.bits.debug
     sink.bits.debugInfo := source.bits.uop.debugInfo
     sink.bits.debug_seqNum := source.bits.uop.debug_seqNum
+    if ((sink.bits.params.hasVLoadFu || sink.bits.params.hasVStoreFu) && utility.PldmTrace.accepts("VecPipe")) {
+      val u = source.bits.uop
+      utils.XSAIPldmTrace.vector("VecPipe", "Result", u.debug_seqNum, u.robIdx.asUInt,
+        u.pdest, source.valid, source.fire)
+    }
     sink.bits.lqIdx.foreach(_ := source.bits.uop.lqIdx)
     sink.bits.sqIdx.foreach(_ := source.bits.uop.sqIdx)
     sink.bits.mlsqIdx.foreach(_ := source.bits.uop.mlsqIdx.get)
@@ -970,6 +975,11 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
     sink.bits.uop.ftqOffset      := source.bits.ftqOffset.getOrElse(0.U)
     sink.bits.uop.debugInfo      := source.bits.perfDebugInfo
     sink.bits.uop.debug_seqNum   := source.bits.debug_seqNum
+    if ((source.bits.params.hasVLoadFu || source.bits.params.hasVStoreFu) && utility.PldmTrace.accepts("VecPipe")) {
+      val u = sink.bits.uop
+      utils.XSAIPldmTrace.vector("VecPipe", "Execute", u.debug_seqNum, u.robIdx.asUInt,
+        u.pdest, sink.valid, sink.fire)
+    }
     sink.bits.uop.vpu            := source.bits.vpu.getOrElse(0.U.asTypeOf(new VPUCtrlSignals))
     sink.bits.uop.preDecodeInfo  := source.bits.preDecode.getOrElse(0.U.asTypeOf(new PreDecodeInfo))
     sink.bits.uop.numLsElem      := source.bits.numLsElem.getOrElse(0.U) // Todo: remove this bundle, keep only the one below

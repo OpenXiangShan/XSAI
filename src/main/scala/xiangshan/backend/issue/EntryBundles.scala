@@ -393,6 +393,14 @@ object EntryBundles extends HasCircularQueuePtrHelper {
       }
     }
     entryUpdate.status.blocked                        := false.B
+    if ((params.inVfSchd || params.isVecMemIQ) && utility.PldmTrace.accepts("VecReady")) {
+      val u = entryReg.payload
+      val before = VecInit(entryReg.status.srcStatus.map(_.srcState)).asUInt
+      val after = VecInit(entryUpdate.status.srcStatus.map(_.srcState)).asUInt
+      val iq = hasIQWakeup.map(w => VecInit(w.srcWakeupByIQ.map(_.asUInt.orR)).asUInt).getOrElse(0.U)
+      utils.XSAIPldmTrace.vector("VecReady", "Change", u.debug_seqNum, status.robIdx.asUInt,
+        u.pdest, validReg && before =/= after, Cat(iq.pad(8), common.srcWakeupByWB.asUInt.pad(8), after.pad(8)))
+    }
     entryUpdate.status.issued                         := MuxCase(status.issued, Seq(
                                                           (commonIn.deqSel && !cancelBypassVec.asUInt.orR)  -> true.B,
                                                           (srcCancelByLoad || respIssueFail)                -> false.B,

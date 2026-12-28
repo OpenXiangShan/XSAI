@@ -162,6 +162,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   io.exuWriteback.zipWithIndex.foreach{ case (wb, i) =>
     PerfCCT.updateInstPos(wb.bits.debug_seqNum, PerfCCT.InstPos.AtWriteVal.id.U, wb.valid, clock, reset)
+    if ((wb.bits.params.isVfExeUnit || wb.bits.params.hasVLoadFu || wb.bits.params.hasVStoreFu) && utility.PldmTrace.accepts("VecPipe")) {
+      utils.XSAIPldmTrace.vector("VecPipe", "Writeback", wb.bits.debug_seqNum,
+        wb.bits.robIdx.asUInt, wb.bits.pdest, wb.valid)
+    }
   }
 
   val numExuWbPorts = exuWBs.length

@@ -727,6 +727,11 @@ class DataPathImp(override val wrapper: DataPath)(implicit p: Parameters, params
         s1_addrOH := s0.bits.addrOH
       }
       s0.ready := notBlock && !s0_cancel
+      if ((s0.bits.exuParams.isVfExeUnit || s0.bits.exuParams.hasVLoadFu || s0.bits.exuParams.hasVStoreFu) && utility.PldmTrace.accepts("VecPipe")) {
+        val u = s0.bits.common
+        utils.XSAIPldmTrace.vector("VecPipe", "Issue", u.debug_seqNum, u.robIdx.asUInt, u.pdest,
+          s0.valid, Cat(s1_flush, s0_ldCancel, s0_cancel, !notBlock, !srcNotBlock, s0.fire))
+      }
       // IQ(s0) --[Ctrl]--> s1Reg ---------- end
     }
   }

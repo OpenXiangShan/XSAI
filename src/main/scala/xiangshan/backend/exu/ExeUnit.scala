@@ -229,6 +229,14 @@ class ExeUnitImp(
   in1ToN.io.in.valid := io.in.valid && !busy
   in1ToN.io.in.bits := io.in.bits
   io.in.ready := !busy && in1ToN.io.in.ready
+  if (exuParams.isVfExeUnit && utility.PldmTrace.accepts("VecPipe")) {
+    val in = io.in.bits
+    val out = io.out.bits
+    utils.XSAIPldmTrace.vector("VecPipe", "Execute", in.debug_seqNum, in.robIdx.asUInt, in.pdest,
+      io.in.valid, Cat(in1ToN.io.out.map(_.fire).reduce(_ || _), busy, io.in.fire))
+    utils.XSAIPldmTrace.vector("VecPipe", "Result", out.debug_seqNum, out.robIdx.asUInt, out.pdest,
+      io.out.valid, io.out.fire)
+  }
 
   def pipelineReg(init: ExuInput, valid: Bool, latency: Int, flush: ValidIO[Redirect]): (Seq[ExuInput], Seq[Bool]) = {
     val validVec = valid +: Seq.fill(latency)(RegInit(false.B))

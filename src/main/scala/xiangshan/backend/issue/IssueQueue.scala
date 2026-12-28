@@ -348,6 +348,16 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
       enq.bits.status.deqPortIdx                                := 0.U
       enq.bits.imm.foreach(_                                    := s0_enqBits(enqIdx).imm)
       enq.bits.payload                                          := s0_enqBits(enqIdx)
+      if ((params.inVfSchd || params.isVecMemIQ) && utility.PldmTrace.accepts("VecDispatch")) {
+        val u = enq.bits.payload
+        val sources = enq.bits.status.srcStatus
+        val ready = VecInit(sources.map(_.srcState)).asUInt
+        require(ready.getWidth <= 8 && u.fuType.getWidth <= 256)
+        val info = Cat(params.isVecMemIQ.B, u.vlWen, u.v0Wen, u.vecWen, u.fpWen, u.rfWen, OHToUInt(u.fuType).pad(8), ready.pad(8))
+        val tags = sources.map(s => Cat(s.srcType, s.psrc.pad(10)))
+        utils.XSAIPldmTrace.vector("VecDispatch", "Enqueue", u.debug_seqNum, u.robIdx.asUInt,
+          u.pdest, enq.valid, info, tags)
+      }
     }
     entriesIO.og0Resp.zipWithIndex.foreach { case (og0Resp, i) =>
       og0Resp                                                   := io.og0Resp(i)
