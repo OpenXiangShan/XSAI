@@ -86,13 +86,14 @@ Use each submodule's local formatting target and configuration.
 ## Useful entry points
 - Core top: `src/main/scala/xiangshan/XSCore.scala`
 - Global parameters: `src/main/scala/xiangshan/Parameters.scala`
-- L2 cache (coupledL2): `coupledL2/src/main/scala/coupledL2/CoupledL2.scala`
+- L2 cache (coupledL2): `XSAICache/src/main/scala/coupledL2/CoupledL2.scala`
 
 ## Commit message format
 
 - Follow the existing Conventional Commits-style summary used in this repo: `type(scope): subject`
 - Use lowercase types such as `fix`, `feat`, `refactor`, `ci`, or `submodule`; add a meaningful scope for non-trivial changes.
-- Keep the imperative subject at 72 characters or fewer with no trailing period. For non-obvious changes, explain the root cause, fix, and validation in the body.
+- Keep the imperative subject at 72 characters or fewer with no trailing period. For non-obvious changes, explain the root cause and fix in the body.
+- Put validation commands, results, and remaining gaps in the PR description.
 
 Example: `fix(matrix): initialize xmcsr on reset`
 
