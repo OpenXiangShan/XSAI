@@ -50,6 +50,7 @@ class Mma(cfg: FuConfig)(implicit p: Parameters) extends PipedFuncUnit(cfg) {
   val illegal_mtilem = mtilem > ROWNUM.U
   val illegal_mtilen = mtilen > ROWNUM.U || mtilen > elementLimit(ARLEN, cTypeCode)
   val illegal_mtilek = mtilek > elementLimit(TRLEN, aTypeCode)
+  val illegal_mfrm = McfgHelpers.isFloatType(cTypeCode) && io.mfrm.get > fudian.RMM
 
   val output = Wire(new AmuMmaIO)
   dontTouch(output)
@@ -73,7 +74,7 @@ class Mma(cfg: FuConfig)(implicit p: Parameters) extends PipedFuncUnit(cfg) {
   out.ctrl.amuCtrl.get.data := output.asUInt
   out.ctrl.exceptionVec.get := 0.U.asTypeOf(out.ctrl.exceptionVec.get)
   out.ctrl.exceptionVec.get(ExceptionNO.illegalInstr) :=
-    illegal_regidx || illegal_mcfg || illegal_mtilem || illegal_mtilen || illegal_mtilek
+    illegal_regidx || illegal_mcfg || illegal_mtilem || illegal_mtilen || illegal_mtilek || illegal_mfrm
   if (env.EnableDifftest) {
     // It will be filled in ROB.
     out.ctrl.amuCtrl.get.pc.get := DontCare
