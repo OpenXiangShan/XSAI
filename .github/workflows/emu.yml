@@ -262,13 +262,13 @@ jobs:
             tar -czvf "$PERF_HOME/${{ matrix.name }}.tar.gz" stdout.log
           fi
 
-  emu-xsai-matrix-FullBandWidth:
+  emu-xsai-matrix-SingleChannel:
     runs-on: bosc
     needs: changes
     if: ${{ needs.changes.outputs.core == 'true' }}
     continue-on-error: false
     timeout-minutes: 900
-    name: EMU - Matrix FullBandWidth Workloads
+    name: EMU - Matrix Single Channel Workloads
     env:
       MMA_BACKEND: cpu
     steps:
@@ -281,7 +281,7 @@ jobs:
           submodules: true
       - name: set env
         run: |
-          JOB_HOME="${CI_HOME}/basics/matrix-FullBandWidth"
+          JOB_HOME="${CI_HOME}/basics/matrix-SingleChannel"
           echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
           echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
           echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
@@ -292,15 +292,15 @@ jobs:
         run: make init-force
       - name: clean up
         run: python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-      - name: Build DefaultMatrixFullBandWidthConfig EMU
+      - name: Build DefaultMatrixSingleChannelConfig EMU
         run: |
           sed -i \
             -e 's/--output-split 30000/--output-split 5000/' \
             -e 's/--output-split-cfuncs 30000/--output-split-cfuncs 5000/' \
             $GITHUB_WORKSPACE/difftest/verilator.mk
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build --threads 8 \
-            --config DefaultMatrixFullBandWidthConfig --trace-fst
-      - name: Matrix FullBandWidth - AME workloads with DiffTest
+            --config DefaultMatrixSingleChannelConfig --trace-fst
+      - name: Matrix Single Channel - AME workloads with DiffTest
         id: matrix_workloads
         shell: bash
         run: |
@@ -325,7 +325,7 @@ jobs:
     needs:
       - build-xsai-emu
       - emu-xsai-tests
-      - emu-xsai-matrix-FullBandWidth
+      - emu-xsai-matrix-SingleChannel
     if: ${{ always() && needs.build-xsai-emu.result == 'success' }}
     continue-on-error: false
     timeout-minutes: 30
@@ -357,10 +357,10 @@ jobs:
       - name: Check test jobs
         env:
           TEST_RESULT: ${{ needs.emu-xsai-tests.result }}
-          MATRIX_FullBandWidth_RESULT: ${{ needs.emu-xsai-matrix-FullBandWidth.result }}
+          MATRIX_SINGLE_CHANNEL_RESULT: ${{ needs.emu-xsai-matrix-SingleChannel.result }}
         run: |
           if [[ "$TEST_RESULT" != "success" || \
-                "$MATRIX_FullBandWidth_RESULT" != "success" ]]; then
+                "$MATRIX_SINGLE_CHANNEL_RESULT" != "success" ]]; then
             echo "One or more XSAI test jobs failed or were cancelled."
             exit 1
           fi
