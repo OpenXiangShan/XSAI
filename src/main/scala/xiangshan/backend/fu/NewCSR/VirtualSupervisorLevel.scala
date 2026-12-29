@@ -38,7 +38,9 @@ trait VirtualSupervisorLevel { self: NewCSR with SupervisorLevel with Hypervisor
         reg.VS := ContextStatus.Dirty
       }
 
-      when ((robCommit.msDirty || writeMCSR) && isVirtMode) {
+      when (minit && isVirtMode) {
+        reg.MS := ContextStatus.Initial
+      }.elsewhen ((robCommit.msDirty || writeMCSR) && isVirtMode) {
         assert(reg.MS =/= ContextStatus.Off, "The vsstatus.MS should not be Off when set dirty, please check decode")
         reg.MS := ContextStatus.Dirty
       }

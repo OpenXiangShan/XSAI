@@ -52,7 +52,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   )
 
   // split imm/src1/rd from IMM_Z: src1/rd for tval
-  val addr = Mux(CSROpType.isMinit(func), "h300".U, Imm_Z().getCSRAddr(imm))
+  val addr = Imm_Z().getCSRAddr(imm)
   val rd   = Imm_Z().getRD(imm)
   val rs1  = Imm_Z().getRS1(imm)
   val imm5 = Imm_Z().getImm5(imm)
@@ -83,14 +83,12 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     CSROpType.wrti -> csri,
     CSROpType.seti -> (regOut | csri),
     CSROpType.clri -> (regOut & (~csri).asUInt),
-    CSROpType.minit -> Cat(regOut(63, 27), "b01".U, regOut(24, 0)),
   ))
 
   private val csrAccess = valid && CSROpType.isCsrAccess(func)
   private val csrWen = valid && (
     CSROpType.isCSRRW(func) ||
-    CSROpType.isCSRRSorRC(func) && rs1 =/= 0.U ||
-    CSROpType.isMinit(func)
+    CSROpType.isCSRRSorRC(func) && rs1 =/= 0.U
   )
   private val csrRen = valid && (
     CSROpType.isCSRRW(func) && rd =/= 0.U ||
@@ -118,6 +116,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       in.bits.addr := addr
       in.bits.src := src
       in.bits.wdata := wdataReg
+      // MINIT updates only MS and does not require privilege to write mstatus.
+      in.bits.minit := CSROpType.isMinit(func)
       in.bits.mret := isMret
       in.bits.mnret := isMNret
       in.bits.sret := isSret

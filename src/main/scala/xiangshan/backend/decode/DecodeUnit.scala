@@ -946,11 +946,21 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
   val isCsrrVlenb = isCsrr && inst.CSRIDX === CSRs.vlenb.U
   val isCsrrVl    = isCsrr && inst.CSRIDX === CSRs.vl.U
 
+  // These CSR reads bypass the CSR permission check after conversion.
+  val isCsrrTlenb = isCsrr && inst.CSRIDX === CSRs.tlenb.U
+  val isCsrrTrlenb = isCsrr && inst.CSRIDX === CSRs.trlenb.U
+  val isCsrrAlenb = isCsrr && inst.CSRIDX === CSRs.alenb.U
+  val isCsrrMtilem = isCsrr && inst.CSRIDX === CSRs.mtilem.U
+  val isCsrrMtilen = isCsrr && inst.CSRIDX === CSRs.mtilen.U
+  val isCsrrMtilek = isCsrr && inst.CSRIDX === CSRs.mtilek.U
+  val isCsrrMsync  = isCsrr && inst.CSRIDX === CSRs.msync.U
+  private val isCsrrMatrix = isCsrrTlenb || isCsrrTrlenb || isCsrrAlenb || isCsrrMsync ||
+    isCsrrMtilem || isCsrrMtilen || isCsrrMtilek
+
   private val isCboClean = CBO_CLEAN === io.enq.ctrlFlow.instr
   private val isCboFlush = CBO_FLUSH === io.enq.ctrlFlow.instr
   private val isCboInval = CBO_INVAL === io.enq.ctrlFlow.instr
   private val isCboZero  = CBO_ZERO  === io.enq.ctrlFlow.instr
-  private val isMfence   = MFENCE    === io.enq.ctrlFlow.instr
 
   // Note that rnum of aes64ks1i must be in the range 0x0..0xA. The values 0xB..0xF are reserved.
   private val isAes64ks1iIllegal =
@@ -979,7 +989,7 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
       inst.isOPFVF || inst.isOPFVV
     ) ||
     io.fromCSR.illegalInst.vsIsOff    && (FuType.FuTypeOrR(decodedInst.fuType, FuType.vecAll) || isCsrrVl || isCsrrVlenb) ||
-    // io.fromCSR.illegalInst.msIsOff    && (FuType.FuTypeOrR(decodedInst.fuType, FuType.matrixAll) || isMfence) ||
+    (!HasMatrixExtension.B || io.fromCSR.illegalInst.msIsOff) && (inst.isMatrix || isCsrrMatrix) ||
     io.fromCSR.illegalInst.wfi        && FuType.FuTypeOrR(decodedInst.fuType, FuType.csr)   && CSROpType.isWfi(decodedInst.fuOpType) ||
     io.fromCSR.illegalInst.wrs_nto    && FuType.FuTypeOrR(decodedInst.fuType, FuType.csr)   && CSROpType.isWrsNto(decodedInst.fuOpType) ||
     (decodedInst.needFrm.scalaNeedFrm || FuType.isScalaNeedFrm(decodedInst.fuType)) && (((decodedInst.fpu.rm === 5.U) || (decodedInst.fpu.rm === 6.U)) || ((decodedInst.fpu.rm === 7.U) && io.fromCSR.illegalInst.frm)) ||
@@ -1176,15 +1186,6 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
   io.deq.uopInfo.numOfWB := uopInfoGen.io.out.uopInfo.numOfWB
   io.deq.uopInfo.lmul := uopInfoGen.io.out.uopInfo.lmul
 
-  // The same as above, but for tlenb, trlenb, alenb, msync, mtilem, mtilen, mtilek
-  val isCsrrTlenb = isCsrr && inst.CSRIDX === CSRs.tlenb.U
-  val isCsrrTrlenb = isCsrr && inst.CSRIDX === CSRs.trlenb.U
-  val isCsrrAlenb = isCsrr && inst.CSRIDX === CSRs.alenb.U
-  val isCsrrMtilem = isCsrr && inst.CSRIDX === CSRs.mtilem.U
-  val isCsrrMtilen = isCsrr && inst.CSRIDX === CSRs.mtilen.U
-  val isCsrrMtilek = isCsrr && inst.CSRIDX === CSRs.mtilek.U
-  val isCsrrMsync  = isCsrr && inst.CSRIDX === CSRs.msync.U
-
   // decode for SoftPrefetch instructions (prefetch.w / prefetch.r / prefetch.i)
   val isSoftPrefetch = inst.OPCODE === BitPat("b0010011") && inst.FUNCT3 === BitPat("b110") && inst.RD === 0.U
   val isPreW = isSoftPrefetch && inst.RS2 === 3.U(5.W)
@@ -1221,7 +1222,6 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
     decodedInst.lsrc(2)    := inst.CSRIDX - CSRs.mtilem.U
     decodedInst.waitForward   := false.B
     decodedInst.blockBackward := false.B
-    // decodedInst.exceptionVec(illegalInstr) := io.fromCSR.illegalInst.msIsOff
   }.elsewhen (isCsrrVlenb) {
     // convert to addi instruction
     decodedInst.srcType(0) := SrcType.reg
@@ -1245,7 +1245,6 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
     decodedInst.waitForward := false.B
     decodedInst.blockBackward := false.B
     decodedInst.canRobCompress := true.B
-    // decodedInst.exceptionVec(illegalInstr) := io.fromCSR.illegalInst.msIsOff
   }.elsewhen (isPreW || isPreR || isPreI) {
     decodedInst.selImm := SelImm.IMM_S
     decodedInst.fuType := FuType.ldu.U
@@ -1313,8 +1312,7 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
   io.deq.decodedInst.fuType := Mux1H(Seq(
     // keep condition
     (!FuType.FuTypeOrR(decodedInst.fuType, FuType.vldu, FuType.vstu) && 
-      !isCsrrVl && !isCsrrVlenb && !isCsrrTlenb && !isCsrrTrlenb && !isCsrrAlenb &&
-      !isCsrrMsync && !isCsrrMtilem && !isCsrrMtilen && !isCsrrMtilek) -> decodedInst.fuType,
+      !isCsrrVl && !isCsrrVlenb && !isCsrrMatrix) -> decodedInst.fuType,
     (isCsrrVl) -> FuType.vsetfwf.U,
     (isCsrrVlenb) -> FuType.alu.U,
     (isCsrrMtilem) -> FuType.msetmtilexfwf.U,

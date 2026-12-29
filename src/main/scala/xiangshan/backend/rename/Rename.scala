@@ -425,9 +425,9 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     ).orR
     uops(i).dirtyMs.foreach(_ := (
       compressMasksVec(i) & Cat(io.in.map(in =>
-        in.bits.mxWen.getOrElse(false.B) ||
-        // mma/matrix load/mzero instructions dirty matrix state
-        // matrix store doesn't dirty matrix state
+        in.bits.mxWen.getOrElse(false.B) || in.bits.isMsetcfg ||
+        FuTypeOrR(in.bits.fuType, FuType.mrelease) ||
+        (FuType.isFence(in.bits.fuType) && in.bits.fuOpType === FenceOpType.msyncregreset) ||
         FuTypeOrR(in.bits.fuType, FuType.mma) ||
         FuTypeOrR(in.bits.fuType, FuType.marith) ||
         (FuTypeOrR(in.bits.fuType, FuType.mls) && MldstOpType.isLoad(in.bits.fuOpType))
