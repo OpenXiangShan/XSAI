@@ -959,6 +959,11 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
   private val isAmocasQ = FuType.FuTypeOrR(decodedInst.fuType, FuType.mou) && decodedInst.fuOpType === LSUOpType.amocas_q
   private val isAmocasQIllegal = isAmocasQ && (inst.RD(0) === 1.U || inst.RS2(0) === 1.U)
 
+  // Zmasync encodes the full sync index in inst[24:20], the same bits as RS2.
+  private val isMsyncIndexIllegal =
+    (MSYNCRESET === ctrl_flow.instr || MRELEASE === ctrl_flow.instr || MACQUIRE === ctrl_flow.instr) &&
+      inst.RS2 >= MsyncRegs.U
+
   private val exceptionII =
     decodedInst.selImm === SelImm.INVALID_INSTR ||
     io.fromCSR.illegalInst.sfenceVMA  && FuType.FuTypeOrR(decodedInst.fuType, FuType.fence) && decodedInst.fuOpType === FenceOpType.sfence  ||
@@ -983,7 +988,8 @@ class DecodeUnit(implicit p: Parameters) extends XSModule with DecodeUnitConstan
     (io.fromCSR.illegalInst.cboCF || !HasCMO.B) && (isCboClean || isCboFlush) ||
     (io.fromCSR.illegalInst.cboI  || !HasCMO.B) && isCboInval ||
     isAes64ks1iIllegal ||
-    isAmocasQIllegal
+    isAmocasQIllegal ||
+    isMsyncIndexIllegal
 
   private val exceptionVI =
     io.fromCSR.virtualInst.sfenceVMA  && FuType.FuTypeOrR(decodedInst.fuType, FuType.fence) && decodedInst.fuOpType === FenceOpType.sfence ||
