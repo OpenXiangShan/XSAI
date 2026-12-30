@@ -80,6 +80,7 @@ class NewCSRInput(implicit p: Parameters) extends Bundle {
   val addr = UInt(12.W)
   val src = UInt(64.W)
   val wdata = UInt(64.W)
+  val minit = Input(Bool())
   val mnret = Input(Bool())
   val mret = Input(Bool())
   val sret = Input(Bool())
@@ -494,7 +495,8 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   private val writeFpLegal  = permitMod.io.out.hasLegalWriteFcsr
   private val writeVecLegal = permitMod.io.out.hasLegalWriteVcsr
-  private val writeMatrixLegal = permitMod.io.out.hasLegalWriteMcsr
+  // Matrix CSRs use custom addresses subject to xstateen0.C.
+  private val writeMatrixLegal = permitMod.io.out.hasLegalWriteMcsr && wenLegal
 
   permitMod.io.in.csrAccess.ren := ren && valid
   permitMod.io.in.csrAccess.wen := wen
@@ -640,6 +642,7 @@ class NewCSR(implicit val p: Parameters) extends Module
         m.writeFCSR         := writeFpLegal
         m.writeVCSR         := writeVecLegal
         m.writeMCSR         := writeMatrixLegal
+        m.minit             := io.in.fire && io.in.bits.minit && !redirectFlush
         m.isVirtMode        := V.asUInt.asBool
       case _ =>
     }
