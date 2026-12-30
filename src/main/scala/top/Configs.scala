@@ -557,14 +557,14 @@ class DefaultMatrixConfig(n: Int = 1) extends Config(
       )
     }.map(MatrixCuteConfig.withPrefetch)
     case MatAccKey => MatAcc.CUTE
-    case CuteProfileKey => CuteProfile.DefaultPrefetch
+    case CuteProfileKey => CuteProfile.DefaultPrefetch.copy(channels = CuteProfile.DefaultFullBandwidth.channels)
   })
 )
 
-// Leverage full 8-channel config to achieve maximum L2 bandwidth.
-class DefaultMatrixFullBandWidthConfig(n: Int = 1) extends Config(
+// Keep the default prefetch policy with legacy single-channel memory paths.
+class DefaultMatrixSingleChannelConfig(n: Int = 1) extends Config(
   new DefaultMatrixConfig(n).alter((_, _, _) => {
-    case CuteProfileKey => CuteProfile.DefaultFullBandwidth
+    case CuteProfileKey => CuteProfile.DefaultPrefetch
   })
 )
 
@@ -578,7 +578,7 @@ class DefaultMatrixMediumBandWidthConfig(n: Int = 1) extends Config(
 // Disable matrix prefetching while retaining the other prefetchers.
 class DefaultMatrixNoPrefetchConfig(n: Int = 1) extends Config(
   new DefaultMatrixConfig(n).alter((_, _, _) => {
-    case CuteProfileKey => CuteProfile.Default
+    case CuteProfileKey => CuteProfile.DefaultFullBandwidth
   })
 )
 
@@ -586,7 +586,7 @@ class DefaultMatrixNoPrefetchConfig(n: Int = 1) extends Config(
 // receiver sources while retaining the Matrix-guided prefetch datapath.
 class DefaultMatrixOnlyPrefetchConfig(n: Int = 1) extends Config(
   new DefaultMatrixConfig(n).alter((_, _, _) => {
-    case CuteProfileKey => CuteProfile.DefaultOnlyPrefetch
+    case CuteProfileKey => CuteProfile.DefaultOnlyPrefetch.copy(channels = CuteProfile.DefaultFullBandwidth.channels)
   })
 )
 
