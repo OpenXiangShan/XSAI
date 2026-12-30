@@ -514,7 +514,6 @@ class XSTile()(implicit p: Parameters) extends LazyModule
         XSPerfReference("evu_vrf_read_response_wait_cycles", perf.vrfReadResponseWait, XSPerfLevel.NORMAL)
         XSPerfReference("evu_scalar_result_forwards", perf.scalarForwards, XSPerfLevel.NORMAL)
         XSPerfReference("evu_memory_order_stall_cycles", perf.memoryOrderStalls, XSPerfLevel.NORMAL)
-        XSPerfReference("evu_register_hazard_stall_cycles", perf.registerHazardStalls, XSPerfLevel.NORMAL)
         XSPerfReference("evu_memory_compute_overlap_cycles", perf.memoryComputeOverlap, XSPerfLevel.NORMAL)
         XSPerfReference("evu_vmu_load_merges", perf.vmuLoadMerges, XSPerfLevel.NORMAL)
         XSPerfReference("evu_vmu_store_merges", perf.vmuStoreMerges, XSPerfLevel.NORMAL)

@@ -374,7 +374,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   val deqEntries = (0 until CommitWidth).map(i => amuCtrlEntries((deqPtr + i.U).value))
   val deqCount = PriorityEncoder(deqEntries.map(x => !x.canDeq) :+ true.B)
   val nextDeqPtr = deqPtr + deqCount
-  val separateIssue = p(ExternalVectorKey).enable && p(ExternalVectorKey).decoupledAmuIssue
+  val separateIssue = p(ExternalVectorKey).enable
   val issuePtr = RegInit(0.U.asTypeOf(new RobPtr))
   val dispatchPtr = if (separateIssue) issuePtr else deqPtr
   val issueEntries = (0 until CommitWidth).map(i => amuCtrlEntries((dispatchPtr + i.U).value))
@@ -529,7 +529,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   // still the oldest unfinished entry, never a younger command behind it.
   val arithmeticCompletion = WireInit(false.B)
   io.evuCompletion.foreach { completion =>
-    val completionPtr = if (p(ExternalVectorKey).completionLookahead) nextDeqPtr else deqPtr
+    val completionPtr = nextDeqPtr
     val entry = amuCtrlEntries(completionPtr.value)
     val payload = amuCtrlPayloads(completionPtr.value)
     val f7 = payload.evuData.instr(31, 25)

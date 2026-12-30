@@ -37,7 +37,7 @@ import xscache.coupledL2._
 import xscache.coupledL2.prefetch._
 import xscache.common.DirtyField
 import cute.{CuteParams, CuteParamsKey, CuteProfile, CuteProfileKey}
-import xiangshan.evu.EvuParams
+import xiangshan.evu.{EvuParams, EvuProfile}
 import zhujiang.ZJParameters
 
 object LLCType extends Enumeration {
@@ -80,11 +80,11 @@ class BaseConfig(n: Int) extends Config((site, here, up) => {
   case DFTOptionsKey => DFTOptions()
 })
 
-/** Enable the Saturn-style external vector client without changing the core RVV. */
-case class WithExternalVector(params: EvuParams = EvuParams(enable = true))
+/** Select EVU instructions. The host owns presence and difftest instrumentation. */
+case class WithExternalVector(profile: EvuProfile = EvuProfile.Base)
   extends Config((site, here, up) => {
-    case ExternalVectorKey => params.copy(enableDifftest = site(DebugOptionsKey).EnableDifftest)
-    case XSTileKey => up(XSTileKey).map(_.copy(EnableExternalVector = params.enable))
+    case ExternalVectorKey => EvuParams(enable = true, enableDifftest = site(DebugOptionsKey).EnableDifftest, profile = profile)
+    case XSTileKey => up(XSTileKey).map(_.copy(EnableExternalVector = true))
   })
 
 // Synthesizable minimal XiangShan
@@ -588,13 +588,11 @@ class DefaultExternalVectorMatrixConfig(n: Int = 1) extends Config(
 )
 
 class MatrixOperandExternalVectorMatrixConfig(n: Int = 1) extends Config(
-  WithExternalVector(EvuParams(enable = true, matrixOperandFormats = true)) ++
-    new DefaultMatrixConfig(n)
+  WithExternalVector(EvuProfile.Matrix) ++ new DefaultMatrixConfig(n)
 )
 
 class PackedE4M3ExternalVectorMatrixConfig(n: Int = 1) extends Config(
-  WithExternalVector(EvuParams(enable = true, matrixOperandFormats = true, packedE4M3Product = true)) ++
-    new DefaultMatrixConfig(n)
+  WithExternalVector(EvuProfile.Packed) ++ new DefaultMatrixConfig(n)
 )
 
 // Disable matrix prefetching while retaining the other prefetchers.

@@ -354,148 +354,138 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
       }
   }
 
-  for (lookahead <- Seq(false, true)) {
-    it should s"consume arithmetic and configuration completions once with lookahead=$lookahead" in {
-      val base = parameters
-      implicit val p: Parameters = base.alterPartial {
-        case ExternalVectorKey => base(ExternalVectorKey).copy(completionLookahead = lookahead)
-      }
-      test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
-        val arithmeticPc = BigInt("80001100", 16)
-        val configPc = BigInt("8000113a", 16)
-        val arithmeticInstr = BigInt("6855a68b", 16)
-        val configInstr = BigInt("8a00000b", 16)
-        val faultAddress = BigInt("ffffffff81234008", 16)
-        def completion(flags: Int, dirty: Boolean, fault: Boolean = false): Unit = {
-          val c = dut.io.completion.bits
-          c.tval.poke((if (fault) faultAddress else BigInt(0)).U)
-          c.tvalValid.poke(fault.B)
-          c.exception.poke(fault.B)
-          c.fflags.poke(flags.U)
-          c.vxsat.poke(false.B)
-          c.dirtyVs.poke((dirty && !fault).B)
-          c.cause.poke((if (fault) 6 else 0).U)
+  it should "consume arithmetic and configuration completions on consecutive cycles exactly once" in {
+    implicit val p: Parameters = parameters
+    test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
+      val arithmeticPc = BigInt("80001100", 16)
+      val configPc = BigInt("8000113a", 16)
+      val arithmeticInstr = BigInt("6855a68b", 16)
+      val configInstr = BigInt("8a00000b", 16)
+      val faultAddress = BigInt("ffffffff81234008", 16)
+      def completion(flags: Int, dirty: Boolean, fault: Boolean = false): Unit = {
+        val c = dut.io.completion.bits
+        c.tval.poke((if (fault) faultAddress else BigInt(0)).U)
+        c.tvalValid.poke(fault.B)
+        c.exception.poke(fault.B)
+        c.fflags.poke(flags.U)
+        c.vxsat.poke(false.B)
+        c.dirtyVs.poke((dirty && !fault).B)
+        c.cause.poke((if (fault) 6 else 0).U)
 
-        }
-        def reset(): Unit = {
-          initialize(dut)
-          completion(1, dirty = true)
-          dut.reset.poke(true.B)
-          dut.clock.step(2)
-          dut.reset.poke(false.B)
-        }
-        def prepare(index: Int, pc: BigInt, instr: BigInt, needAmu: Boolean = true): Unit = {
-          dut.io.index.poke(index.U)
-          dut.io.pc.poke(pc.U)
-          dut.io.instr.poke(instr.U)
-          dut.io.needAmu.poke(needAmu.B)
-          dut.io.enqueue.poke(true.B)
+      }
+      def reset(): Unit = {
+        initialize(dut)
+        completion(1, dirty = true)
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+      }
+      def prepare(index: Int, pc: BigInt, instr: BigInt, needAmu: Boolean = true): Unit = {
+        dut.io.index.poke(index.U)
+        dut.io.pc.poke(pc.U)
+        dut.io.instr.poke(instr.U)
+        dut.io.needAmu.poke(needAmu.B)
+        dut.io.enqueue.poke(true.B)
+        dut.clock.step()
+        dut.io.enqueue.poke(false.B)
+        if (needAmu) {
+          dut.io.writeback.poke(true.B)
           dut.clock.step()
-          dut.io.enqueue.poke(false.B)
-          if (needAmu) {
-            dut.io.writeback.poke(true.B)
-            dut.clock.step()
-            dut.io.writeback.poke(false.B)
-          }
-          dut.io.commit.poke(true.B)
-          dut.clock.step()
-          dut.io.commit.poke(false.B)
+          dut.io.writeback.poke(false.B)
         }
-        def expectStatus(pc: BigInt, flags: Int, fault: Boolean = false): Unit = {
-          dut.io.status.valid.expect(true.B)
-          dut.io.status.bits.pc.expect(pc.U)
-          dut.io.status.bits.fflags.expect(flags.U)
-          dut.io.status.bits.exception.expect(fault.B)
-          dut.io.status.bits.tvalValid.expect(fault.B)
-          if (fault) dut.io.status.bits.tval.expect(faultAddress.U)
-          dut.io.status.bits.cause.expect((if (fault) 6 else 0).U)
-        }
-        for ((scalarGap, fault) <- Seq((false, false), (true, false), (false, true))) {
-          reset()
-          prepare(0, arithmeticPc, arithmeticInstr)
-          if (scalarGap) prepare(1, 0, 0, needAmu = false)
-          prepare(if (scalarGap) 2 else 1, configPc, configInstr)
-          completion(1, dirty = true, fault = fault)
-          // An offered completion cannot bypass command acceptance.
-          dut.io.completion.valid.poke(true.B)
-          dut.io.completion.ready.expect(false.B)
-          dut.clock.step(2)
-          dut.io.status.valid.expect(false.B)
-          dut.io.completion.valid.poke(false.B)
-          dut.io.issueReady.poke(true.B)
-          for ((pc, instr) <- Seq((arithmeticPc, arithmeticInstr), (configPc, configInstr))) {
-            dut.io.issued.valid.expect(true.B)
-            dut.io.issued.bits.pc.expect(pc.U)
-            dut.io.issued.bits.instr.expect(instr.U)
-            dut.clock.step()
-          }
-          dut.io.issued.valid.expect(false.B)
-          dut.io.completion.ready.expect(true.B)
-          dut.io.completion.valid.poke(true.B)
-          dut.clock.step() // Arithmetic completes before its AMU entry is dequeued.
-          expectStatus(arithmeticPc, 1, fault)
-          // Keep valid asserted: the configuration completion follows arithmetic.
-          completion(0, dirty = true)
-          if (!lookahead) {
-            dut.io.completion.ready.expect(false.B)
-            dut.clock.step()
-            dut.io.status.valid.expect(false.B)
-          }
-          dut.io.completion.ready.expect(true.B)
-          dut.clock.step()
-          expectStatus(configPc, 0)
-          dut.io.completion.valid.poke(false.B)
-          dut.io.completion.ready.expect(false.B)
-          dut.clock.step()
-          for (_ <- 0 until 5) {
-            dut.io.status.valid.expect(false.B)
-            dut.io.completion.ready.expect(false.B)
-            dut.clock.step()
-          }
-          dut.io.busy.expect(false.B)
-        }
+        dut.io.commit.poke(true.B)
+        dut.clock.step()
+        dut.io.commit.poke(false.B)
+      }
+      def expectStatus(pc: BigInt, flags: Int, fault: Boolean = false): Unit = {
+        dut.io.status.valid.expect(true.B)
+        dut.io.status.bits.pc.expect(pc.U)
+        dut.io.status.bits.fflags.expect(flags.U)
+        dut.io.status.bits.exception.expect(fault.B)
+        dut.io.status.bits.tvalValid.expect(fault.B)
+        if (fault) dut.io.status.bits.tval.expect(faultAddress.U)
+        dut.io.status.bits.cause.expect((if (fault) 6 else 0).U)
+      }
+      for ((scalarGap, fault) <- Seq((false, false), (true, false), (false, true))) {
         reset()
         prepare(0, arithmeticPc, arithmeticInstr)
-        dut.io.busy.expect(true.B)
-        dut.io.preflightBusy.expect(false.B)
-        dut.io.issueReady.poke(true.B)
-        dut.io.issued.valid.expect(true.B)
-        dut.clock.step()
+        if (scalarGap) prepare(1, 0, 0, needAmu = false)
+        prepare(if (scalarGap) 2 else 1, configPc, configInstr)
+        completion(1, dirty = true, fault = fault)
+        // An offered completion cannot bypass command acceptance.
         dut.io.completion.valid.poke(true.B)
+        dut.io.completion.ready.expect(false.B)
+        dut.clock.step(2)
+        dut.io.status.valid.expect(false.B)
+        dut.io.completion.valid.poke(false.B)
+        dut.io.issueReady.poke(true.B)
+        for ((pc, instr) <- Seq((arithmeticPc, arithmeticInstr), (configPc, configInstr))) {
+          dut.io.issued.valid.expect(true.B)
+          dut.io.issued.bits.pc.expect(pc.U)
+          dut.io.issued.bits.instr.expect(instr.U)
+          dut.clock.step()
+        }
+        dut.io.issued.valid.expect(false.B)
         dut.io.completion.ready.expect(true.B)
-        dut.io.redirect.poke(true.B)
+        dut.io.completion.valid.poke(true.B)
+        dut.clock.step() // Arithmetic completes before its AMU entry is dequeued.
+        expectStatus(arithmeticPc, 1, fault)
+        // Keep valid asserted: the configuration completion follows arithmetic.
+        completion(0, dirty = true)
+        dut.io.completion.ready.expect(true.B)
+        dut.clock.step()
+        expectStatus(configPc, 0)
+        dut.io.completion.valid.poke(false.B)
         dut.io.completion.ready.expect(false.B)
         dut.clock.step()
-        dut.io.redirect.poke(false.B)
         for (_ <- 0 until 5) {
-          dut.io.completion.ready.expect(false.B)
           dut.io.status.valid.expect(false.B)
+          dut.io.completion.ready.expect(false.B)
           dut.clock.step()
         }
-        dut.io.completion.valid.poke(false.B)
         dut.io.busy.expect(false.B)
+      }
+      reset()
+      prepare(0, arithmeticPc, arithmeticInstr)
+      dut.io.busy.expect(true.B)
+      dut.io.preflightBusy.expect(false.B)
+      dut.io.issueReady.poke(true.B)
+      dut.io.issued.valid.expect(true.B)
+      dut.clock.step()
+      dut.io.completion.valid.poke(true.B)
+      dut.io.completion.ready.expect(true.B)
+      dut.io.redirect.poke(true.B)
+      dut.io.completion.ready.expect(false.B)
+      dut.clock.step()
+      dut.io.redirect.poke(false.B)
+      for (_ <- 0 until 5) {
+        dut.io.completion.ready.expect(false.B)
+        dut.io.status.valid.expect(false.B)
+        dut.clock.step()
+      }
+      dut.io.completion.valid.poke(false.B)
+      dut.io.busy.expect(false.B)
+      dut.io.preflightBusy.expect(false.B)
+      // A completed ordinary instruction still blocks preflight while its
+      // status propagates; only control blocks ordinary memory preflight.
+      for (f7 <- Seq(1, 0x10, 0x11, 0x45, 0x46)) {
+        reset()
+        prepare(0, arithmeticPc, (BigInt(f7) << 25) | 0xb)
+        dut.io.busy.expect(true.B)
+        dut.io.preflightBusy.expect((!Seq(1, 0x10, 0x11).contains(f7)).B)
+        dut.io.issueReady.poke(true.B)
+        dut.clock.step()
+        completion(0, dirty = false)
+        dut.io.completion.valid.poke(true.B)
+        dut.io.completion.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.completion.valid.poke(false.B)
+        dut.io.preflightBusy.expect(true.B)
+        dut.clock.step(3)
+        dut.io.preflightBusy.expect(true.B)
+        dut.clock.step(2)
         dut.io.preflightBusy.expect(false.B)
-        // A completed ordinary instruction still blocks preflight while its
-        // status propagates; only control blocks ordinary memory preflight.
-        for (f7 <- Seq(1, 0x10, 0x11, 0x45, 0x46)) {
-          reset()
-          prepare(0, arithmeticPc, (BigInt(f7) << 25) | 0xb)
-          dut.io.busy.expect(true.B)
-          dut.io.preflightBusy.expect((!Seq(1, 0x10, 0x11).contains(f7)).B)
-          dut.io.issueReady.poke(true.B)
-          dut.clock.step()
-          completion(0, dirty = false)
-          dut.io.completion.valid.poke(true.B)
-          dut.io.completion.ready.expect(true.B)
-          dut.clock.step()
-          dut.io.completion.valid.poke(false.B)
-          dut.io.preflightBusy.expect(true.B)
-          dut.clock.step(3)
-          dut.io.preflightBusy.expect(true.B)
-          dut.clock.step(2)
-          dut.io.preflightBusy.expect(false.B)
-          dut.io.busy.expect(false.B)
-        }
+        dut.io.busy.expect(false.B)
       }
     }
   }

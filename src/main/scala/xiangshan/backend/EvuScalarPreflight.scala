@@ -28,16 +28,15 @@ object EvuScalarPreflight {
     val effectiveVl = Mux(csr.configured, csr.config.vl, incoming.vl)
     val illegalConfig = !configOp && (csr.config.vill ||
       !EvuIsa.supportsElementWidth(incomingOp, incoming.instr(14, 12)) ||
-      !EvuIsa.supportsElementWidth(incomingOp, incomingSew) ||
-      (!ep.scalarInstructions.B && EvuIsa.isScalarForm(incomingOp)))
+      !EvuIsa.supportsElementWidth(incomingOp, incomingSew))
     val effectiveLmul = Mux(csr.configured, csr.config.vtype(2, 0), 0.U)
     val invalidGroup = !EvuIsa.supportsRegisterGroups(incoming.instr, effectiveLmul)
     val illegalNative = EvuNative.contains(incomingOp) &&
-      (!ep.matrixOperandFormats.B || effectiveLmul =/= 0.U ||
+      (!ep.profile.hasMatrixOps.B || effectiveLmul =/= 0.U ||
         !EvuNative.valid(incoming.base, incoming.instr(11, 7), incoming.instr(24, 20), effectiveVl))
     val illegalBlock = EvuBlock.contains(incomingOp) && (!EvuBlock.supported(ep).B ||
       !EvuBlock.validLengthAndControl(incomingOp, effectiveVl, incoming.base))
-    val disabledProduct = !ep.packedE4M3Product.B && incomingOp === EvuLowPrecision.packedProductOpcode.U
+    val disabledProduct = !ep.profile.hasPackedProduct.B && incomingOp === EvuLowPrecision.packedProductOpcode.U
     val permissionFault = !csr.permitted || illegalConfig || invalidGroup || illegalNative || illegalBlock || disabledProduct
     val killed = source.bits.robIdx.needFlush(redirect)
     val direct = source.valid && !bufferLoad && !killed
