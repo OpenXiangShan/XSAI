@@ -226,10 +226,10 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   if (HasMatrixExtension) {
     val amuCtrl = backend.io.toAmu.get
     val mlsio = amuCtrl.bits.data.asTypeOf(new AmuLsuIO)
-    val emptyScale = amuCtrl.bits.isMls() && mlsio.isScale && (mlsio.row === 0.U || mlsio.column === 0.U)
+    val emptyTile = amuCtrl.bits.isMls() && (mlsio.row === 0.U || mlsio.column === 0.U)
     io.amuCtrl.get.bits := amuCtrl.bits
-    io.amuCtrl.get.valid := amuCtrl.valid && !emptyScale
-    amuCtrl.ready := emptyScale || io.amuCtrl.get.ready
+    io.amuCtrl.get.valid := amuCtrl.valid && !emptyTile
+    amuCtrl.ready := emptyTile || io.amuCtrl.get.ready
 
     // Emit one DiffTest control event per serialized AMU command.
     if (env.EnableDifftest) {

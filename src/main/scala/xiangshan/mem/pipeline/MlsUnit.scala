@@ -145,8 +145,8 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   // query DTLB
   val s0_isScale = MldstOpType.isScale(s0_uop.fuOpType)
   val s0_nonWholeMls = !MldstOpType.isWholeReg(s0_uop.fuOpType)
-  val s0_emptyScale = s0_isScale && s0_nonWholeMls && (s0_mtile0 === 0.U || s0_mtile1 === 0.U)
-  io.tlb.req.valid                   := s0_valid && !s0_emptyScale
+  val s0_emptyTile = s0_nonWholeMls && (s0_mtile0 === 0.U || s0_mtile1 === 0.U)
+  io.tlb.req.valid                   := s0_valid && !s0_emptyTile
   io.tlb.req.bits.cmd                := Mux(s0_ld_flow, TlbCmd.read, TlbCmd.write)
   io.tlb.req.bits.vaddr              := s0_vaddr
   io.tlb.req.bits.fullva             := s0_vaddr // TODO: check me!
@@ -324,8 +324,8 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   val s1_ld_exception     = ExceptionNO.selectByFu(s1_out.uop.exceptionVec, LduCfg).asUInt.orR   // af & pf exception were modified below.
   val s1_st_exception     = ExceptionNO.selectByFu(s1_out.uop.exceptionVec, StaCfg).asUInt.orR   // af & pf exception were modified below.
   val s1_exception        = (s1_ld_flow && s1_ld_exception) || (!s1_ld_flow && s1_st_exception)
-  val s1_emptyScale       = RegEnable(s0_emptyScale, s0_fire)
-  val s1_tlb_miss         = !s1_emptyScale && io.tlb.resp.bits.miss
+  val s1_emptyTile        = RegEnable(s0_emptyTile, s0_fire)
+  val s1_tlb_miss         = !s1_emptyTile && io.tlb.resp.bits.miss
   val s1_tlb_memidx       = io.tlb.resp.bits.memidx
 
   // mmio cbo decoder
@@ -363,7 +363,7 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   // TODO: store trigger
   // val storeTrigger = Module(new MemTrigger(MemType.STORE))
 
-  when (!s1_emptyScale) {
+  when (!s1_emptyTile) {
     when (s1_ld_flow) {
       when (!s1_late_kill) {
         // current ori test will cause the case of ldest == 0, below will be modifeid in the future.
@@ -426,8 +426,8 @@ class MlsUnit(implicit p: Parameters) extends XSModule
   }
   s2_in := RegEnable(s1_out, s1_fire)
 
-  val s2_emptyScale = RegEnable(s1_emptyScale, s1_fire)
-  val s2_pmp = Mux(s2_emptyScale, 0.U.asTypeOf(io.pmp), io.pmp)
+  val s2_emptyTile = RegEnable(s1_emptyTile, s1_fire)
+  val s2_pmp = Mux(s2_emptyTile, 0.U.asTypeOf(io.pmp), io.pmp)
   val s2_ld_flow  = RegEnable(s1_ld_flow, s1_fire)
 
   // exception that may cause load addr to be invalid / illegal
