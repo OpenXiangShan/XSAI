@@ -135,6 +135,8 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     val source = UInt(bSourceWidth.W)
     val gvpn = UInt(gvpnLen.W)
   }, 2))
+  val HptwRespArbCachePort = 0
+  val HptwRespArbHptw = 1
   val hptw_resp_arb = Module(new Arbiter(new Bundle {
     val resp = new HptwResp()
     val id = UInt(log2Up(l2tlbParams.llptwsize).W)
@@ -659,8 +661,6 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   llptw_out.ready := outReady(llptw_out.bits.req_info.source, outArbMqPort)
 
   // hptw and page cache -> ptw and llptw
-  val HptwRespArbCachePort = 0
-  val HptwRespArbHptw = 1
   hptw_resp_arb.io.in(HptwRespArbCachePort).valid := cache.io.resp.valid && cache.io.resp.bits.hit && cache.io.resp.bits.isHptwReq
   hptw_resp_arb.io.in(HptwRespArbCachePort).bits.id := cache.io.resp.bits.toHptw.id
   hptw_resp_arb.io.in(HptwRespArbCachePort).bits.resp := cache.io.resp.bits.toHptw.resp
