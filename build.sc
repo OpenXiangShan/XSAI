@@ -361,7 +361,7 @@ object xiangshan extends XiangShanModule with HasChisel with ScalafmtModule {
     ivy"io.circe::circe-generic-extras:0.14.4"
   )
 
-  override def scalacOptions = super.scalacOptions() ++ Agg("-deprecation", "-feature")
+  override def scalacOptions = super.scalacOptions() ++ Agg("-deprecation", "-feature", "-Xcheckinit")
 
   def publishVersion: T[String] = VcsVersion.vcsState().format(
     revHashDigits = 8,
